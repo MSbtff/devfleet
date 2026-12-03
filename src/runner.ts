@@ -148,6 +148,7 @@ async function waitGroupExit(child: ChildProcess, ms: number): Promise<boolean> 
 }
 
 function killPid(pid: number, signal: NodeJS.Signals): void {
+  if (!(Number.isInteger(pid) && pid > 0) || pid === process.pid) return;
   try {
     process.kill(pid, signal);
   } catch {
@@ -385,7 +386,7 @@ export function startFleet(config: Config, names: readonly string[] = [], opts: 
     return false;
   }
 
-  async function launch(name: string): Promise<boolean> {
+  async function launch(name: string, signal: AbortSignal = abort.signal): Promise<boolean> {
     const svc = service(name);
 
     if (svc.port && (await isPortOpen(svc.port))) {
@@ -443,14 +444,15 @@ export function startFleet(config: Config, names: readonly string[] = [], opts: 
           logger.system(`OpenJ9: added ${added.join(' and ')}; set your own in java_opts to change them`);
         }
       }
-      if (stopping) {
-        set(name, { status: 'skipped' });
-        return false;
-      }
       cmd = javaCommand(env, svc.javaOpts, runJar, extra);
       logger.info(name, `running ${displayPath(config.root, jar)} as ${displayPath(config.root, runJar)}`);
     }
 
+    if (stopping) {
+      set(name, { status: 'skipped' });
+      return false;
+    }
+    if (signal.aborted) return false;
     logger.info(name, `starting: ${cmd}  (${displayPath(config.root, svc.dir)})`);
     const child = spawn(cmd, {
       cwd: svc.dir,
@@ -482,7 +484,7 @@ export function startFleet(config: Config, names: readonly string[] = [], opts: 
       checkAllExited();
     });
 
-    const result = await waitHealthy(svc.health, { signal: abort.signal, alive: () => isRunning(child) });
+    const result = await waitHealthy(svc.health, { signal, alive: () => isRunning(child) });
     const seconds = ((Date.now() - startedAt) / 1000).toFixed(1);
     if (result === 'healthy') {
       set(name, { status: 'ready', readySeconds: seconds, readyAt: Date.now() });
@@ -680,7 +682,7 @@ export function startFleet(config: Config, names: readonly string[] = [], opts: 
         for (const l of listeners) killPid(l.pid, 'SIGKILL');
       }
     }
-    set(name, { status: 'stopped' });
+    set(name, { status: 'stopped', child: undefined, pid: undefined, exited: undefined });
   }
 
   async function stopBuild(child: ChildProcess): Promise<void> {
@@ -794,7 +796,7 @@ export function startFleet(config: Config, names: readonly string[] = [], opts: 
     });
   }
 
-  async function startAgain(name: string): Promise<boolean> {
+  async function startAgain(name: string, signal?: AbortSignal): Promise<boolean> {
     if (stopping) return false;
     const notReady = service(name).dependsOn.filter((dep) => {
       const status = state.get(dep)?.status;
@@ -805,7 +807,7 @@ export function startFleet(config: Config, names: readonly string[] = [], opts: 
       logger.warn(name, `not started: dependencies are not ready (${notReady.join(', ')})`);
       return false;
     }
-    return launch(name);
+    return launch(name, signal);
   }
 
   function autoRestart(name: string): void {
@@ -840,7 +842,7 @@ export function startFleet(config: Config, names: readonly string[] = [], opts: 
         if (cancelled.aborted) return;
         await stopOne(name, false);
         if (cancelled.aborted) return;
-        if (await startAgain(name)) return;
+        if (await startAgain(name, cancelled)) return;
       }
     } finally {
       set(name, { attempts });

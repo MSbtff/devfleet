@@ -7,6 +7,8 @@ import { isRecord, type Build, type Config, type GradleDaemonPolicy, type Health
 export const CONFIG_NAMES = ['devfleet.yaml', 'devfleet.yml'] as const;
 const DEFAULT_HEALTH_TIMEOUT = 180;
 const DEFAULT_MAX_RESTARTS = 3;
+const DEFAULT_STOP_TIMEOUT = 15;
+const SERVICE_NAME = /^[\p{L}\p{N}_][\p{L}\p{M}\p{N}._@+-]{0,127}$/u;
 
 export function findConfig(start: string = process.cwd()): string | null {
   let dir = path.resolve(start);
@@ -29,15 +31,11 @@ export function parseEnv(text: string): Record<string, string> {
     const match = line.match(/^(?:export\s+)?([A-Za-z_][A-Za-z0-9_.]*)\s*=\s*(.*)$/);
     if (!match) continue;
     const [, key, rawValue] = match as [string, string, string];
-    let value = rawValue;
-    if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
-      value = value.slice(1, -1).replace(/\\n/g, '\n').replace(/\\"/g, '"');
-    } else if (value.length >= 2 && value.startsWith("'") && value.endsWith("'")) {
-      value = value.slice(1, -1);
-    } else {
-      value = value.replace(/\s+#.*$/, '');
-    }
-    env[key] = value;
+    const double = /^"((?:[^"\\]|\\.)*)"\s*(?:#.*)?$/.exec(rawValue);
+    const single = /^'([^']*)'\s*(?:#.*)?$/.exec(rawValue);
+    if (double) env[key] = double[1]!.replace(/\\n/g, '\n').replace(/\\"/g, '"');
+    else if (single) env[key] = single[1]!;
+    else env[key] = rawValue.replace(/\s+#.*$/, '');
   }
   return env;
 }
@@ -81,6 +79,11 @@ export function normalizeConfig(raw: unknown, root: string): Config {
         errors.push(`${name}: settings are empty.`);
         continue;
       }
+      if (!SERVICE_NAME.test(name)) {
+        errors.push(`${name}: service names may use only letters, digits, and . _ - @ + (no spaces or slashes).`);
+      } else if (name === 'infra' && isRecord(data.infra)) {
+        errors.push('infra: this name is taken by the infra containers; rename the service.');
+      }
       if (s.cmd && s.jar) errors.push(`${name}: use either cmd or jar, not both.`);
       else if (!s.cmd && !s.jar) errors.push(`${name}: cmd is required (or jar, to run a jar with java -jar).`);
       const dir = path.resolve(root, String(s.dir ?? '.'));
@@ -100,7 +103,7 @@ export function normalizeConfig(raw: unknown, root: string): Config {
         dependsOn: toList(s.depends_on),
         port,
         health: normalizeHealth(s.health, port, name, errors),
-        stopTimeout: Number(s.stop_timeout ?? 15),
+        stopTimeout: normalizeSeconds(s.stop_timeout, `${name}: stop_timeout`, DEFAULT_STOP_TIMEOUT, errors, { zero: true }),
         restart: normalizeRestart(s.restart, `${name}: restart`, defaults.restart, errors),
         maxRestarts: normalizeCount(s.max_restarts, `${name}: max_restarts`, defaults.maxRestarts, errors),
       };
@@ -132,7 +135,7 @@ export function normalizeConfig(raw: unknown, root: string): Config {
       ),
       services: toList(data.infra.services),
       stopOnExit: Boolean(data.infra.stop_on_exit),
-      timeout: Number(data.infra.timeout ?? DEFAULT_HEALTH_TIMEOUT),
+      timeout: normalizeSeconds(data.infra.timeout, 'infra.timeout', DEFAULT_HEALTH_TIMEOUT, errors),
     };
   }
 
@@ -144,7 +147,7 @@ export function normalizeConfig(raw: unknown, root: string): Config {
     groups,
     infra,
     logDir: path.resolve(root, String(data.log_dir ?? '.devfleet/logs')),
-    buildConcurrency: normalizeCount(data.build_concurrency, 'build_concurrency', 1, errors) || 1,
+    buildConcurrency: normalizeBuildConcurrency(data.build_concurrency, errors),
     gradleDaemon: normalizeGradleDaemon(data.gradle_daemon, errors),
     errors,
   };
@@ -165,11 +168,21 @@ function normalizeHealth(health: unknown, port: number | null, name: string, err
     return { ...base, type: 'none' };
   }
   const merged = {
-    timeout: Number(health.timeout ?? base.timeout),
-    interval: Number(health.interval ?? base.interval),
+    timeout: normalizeSeconds(health.timeout, `${name}: health.timeout`, base.timeout, errors),
+    interval: normalizeSeconds(health.interval, `${name}: health.interval`, base.interval, errors),
   };
-  if (health.http) return { ...merged, type: 'http', url: String(health.http) };
-  if (health.tcp) return { ...merged, type: 'tcp', port: Number(health.tcp) };
+  if (health.http != null) {
+    if (typeof health.http === 'string' && /^https?:\/\//.test(health.http)) return { ...merged, type: 'http', url: health.http };
+    errors.push(`${name}: health.http must be an http(s) URL.`);
+    return { ...merged, type: 'none' };
+  }
+  if (health.tcp != null) {
+    if (health.tcp === true && port) return { ...merged, type: 'tcp', port };
+    const tcp = Number(health.tcp);
+    if (typeof health.tcp !== 'boolean' && Number.isInteger(tcp) && tcp > 0 && tcp < 65536) return { ...merged, type: 'tcp', port: tcp };
+    errors.push(`${name}: health.tcp must be a port number between 1 and 65535${port ? ' (or true for the service port)' : ''}.`);
+    return { ...merged, type: 'none' };
+  }
   if (port) return { ...merged, type: 'tcp', port };
   return { ...merged, type: 'none' };
 }
@@ -216,6 +229,22 @@ function normalizeJavaOpts(value: unknown, label: string, errors: string[]): str
     return '';
   }
   return value.trim().replace(/\s+/g, ' ');
+}
+
+function normalizeSeconds(value: unknown, label: string, fallback: number, errors: string[], { zero = false } = {}): number {
+  if (value == null) return fallback;
+  const seconds = typeof value === 'number' ? value : typeof value === 'string' && value.trim() ? Number(value) : NaN;
+  if (Number.isFinite(seconds) && (seconds > 0 || (zero && seconds === 0))) return seconds;
+  errors.push(`${label} must be a number of seconds${zero ? ' (0 or more)' : ' greater than 0'}, e.g. ${fallback}.`);
+  return fallback;
+}
+
+function normalizeBuildConcurrency(value: unknown, errors: string[]): number {
+  if (value == null) return 1;
+  const count = Number(value);
+  if (Number.isInteger(count) && count >= 1) return count;
+  errors.push('build_concurrency must be a whole number of 1 or more.');
+  return 1;
 }
 
 function normalizeCount(value: unknown, label: string, fallback: number, errors: string[]): number {
