@@ -20,6 +20,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - When `java` is OpenJ9 (IBM Semeru), jar services get `-Xshareclasses` with one class cache in `.devfleet/j9cache` shared by all of them, plus `-Xtune:virtualized`, unless `java_opts` set their own. In a 9-service project this cut Java memory from 3.3 GB to 1.7 GB.
 - `devfleet up` warns when many jar services run without a heap limit for the machine's memory, since each JVM may otherwise grow to a quarter of it.
 
+### Fixed
+
+- After `devfleet stop <name>`, shutting down no longer kills whatever later took over that service's port, such as the same app started from an IDE.
+- `devfleet stop` and `restart` no longer wait up to the health timeout (180s by default) when a service is in the middle of an automatic restart.
+- Shutting down while a service was about to start no longer leaves that process running in the background.
+- `stop_timeout`, `health.timeout`, `health.interval`, `health.tcp`, `health.http`, `infra.timeout`, and `build_concurrency` are checked when the config is read. Values like `15s` used to become NaN, so a stop or a health check could wait forever. `health: { tcp: true }` now means the service's port.
+- Service names may use only letters, digits, and `. _ - @ +`. A `/` used to crash `devfleet up` on the log file path, and a space made the service unreachable by `devfleet restart` and `stop`. A service can't be named `infra` when `infra:` is set.
+- `devfleet restart` from another terminal now shows the last lines of a service that failed, not only the header.
+- If the control socket can't be opened, `devfleet up` keeps running without it instead of exiting and leaving the services behind.
+- `devfleet up` exits with code 1 when a service crashed during startup and the rest were already running elsewhere, and keeps running while a service waits for an automatic restart.
+- `.env` values in quotes may be followed by a `# comment`.
+- Waiting no longer leaves a listener behind on every poll, and a health check that passes during shutdown no longer marks the service ready.
+
 ## [0.2.0] - 2026-11-20
 
 ### Added

@@ -162,6 +162,7 @@ groups:
 ```
 
 When `health` is omitted, the service is ready as soon as `port` accepts connections. With `health: none` it is ready right after it starts.
+`health: { tcp: 9090 }` checks another port, and `tcp: true` the service's own; `interval` sets the seconds between checks (default 1). Times are plain numbers of seconds, so write `timeout: 60`, not `60s`. Service names may use letters, digits, and `. _ - @ +`.
 HTTP health checks treat 2xx and 3xx responses as healthy. Spring Actuator returns 503 while a dependency such as the DB is DOWN, so devfleet waits until the service is actually usable.
 
 ### Automatic restarts

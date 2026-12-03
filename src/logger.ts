@@ -85,19 +85,27 @@ export class Logger {
   }
 
   dumpTail(name: string): void {
-    if (this.isVisible(name)) return;
     const tail = this.tails.get(name) ?? [];
     if (!tail.length) return;
-    this.system(this.paint(90, `── last ${tail.length} lines of ${name} ──`));
-    for (const text of tail) this.out.write(`${this.prefix(name)}${text}\n`);
+    const header = `── last ${tail.length} lines of ${name} ──`;
+    const local = !this.isVisible(name);
+    if (local) this.system(this.paint(90, header));
+    else this.notify(header);
+    for (const text of tail) {
+      if (local) this.out.write(`${this.prefix(name)}${text}\n`);
+      this.notify(`${name} │ ${text}`);
+    }
   }
 
   system(text: string): void {
     this.out.write(`${this.paint(90, SYSTEM.padEnd(this.width))} │ ${text}\n`);
-    if (this.listeners.size) {
-      const plain = text.replace(/\x1b\[[0-9;]*m/g, '');
-      for (const listener of this.listeners) listener(plain);
-    }
+    this.notify(text);
+  }
+
+  private notify(text: string): void {
+    if (!this.listeners.size) return;
+    const plain = text.replace(/\x1b\[[0-9;]*m/g, '');
+    for (const listener of this.listeners) listener(plain);
   }
 
   subscribe(listener: (text: string) => void): () => void {

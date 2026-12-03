@@ -170,8 +170,8 @@ async function cmdUp(opts: Args): Promise<void> {
     if (result.error) logger.system(`${request.cmd} failed: ${result.error}`);
     return reply.done({ ...result, pid: process.pid, rows: fleet.summarize() });
   }).catch((err: Error) => {
-    if (!(err instanceof UnsafeControlDirError)) throw err;
-    logger.system(`${err.message} \`devfleet restart\`, \`stop\`, and \`down\` cannot reach this run.`);
+    const reason = err instanceof UnsafeControlDirError ? err.message : `Could not open the control socket (${err.message}).`;
+    logger.system(`${reason} \`devfleet restart\`, \`stop\`, and \`down\` cannot reach this run.`);
     return undefined;
   });
   if (control === null) {
@@ -182,8 +182,8 @@ async function cmdUp(opts: Args): Promise<void> {
   if (signals || remoteShutdown) return;
   logger.system('');
   for (const line of formatSummary(rows).split('\n')) logger.system(line);
-  const running = rows.filter((r) => r.pid);
-  const failed = rows.filter((r) => r.status === 'failed' || r.status === 'skipped');
+  const running = rows.filter((r) => r.pid || r.status === 'restarting');
+  const failed = rows.filter((r) => r.status === 'failed' || r.status === 'skipped' || r.status === 'crashed');
   logger.system('');
   if (!running.length) {
     logger.system(failed.length ? 'No services are running; exiting.' : 'No new services were started.');

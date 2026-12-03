@@ -39,7 +39,7 @@ export function findListeners(port: number): Promise<Listener[]> {
           current.command = line.slice(1);
         }
       }
-      resolve(result);
+      resolve(result.filter((l) => Number.isInteger(l.pid) && l.pid > 0));
     });
   });
 }
