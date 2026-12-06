@@ -3,12 +3,15 @@ import assert from 'node:assert/strict';
 import { getEventListeners } from 'node:events';
 import { spawn } from 'node:child_process';
 import { PassThrough } from 'node:stream';
-import { normalizeConfig, parseEnv } from '../src/config.ts';
+import fs from 'node:fs';
+import path from 'node:path';
+import { loadConfig, normalizeConfig, parseEnv } from '../src/config.ts';
+import { resolveTargets } from '../src/graph.ts';
 import { sleep as abortableSleep } from '../src/health.ts';
 import { Logger } from '../src/logger.ts';
 import { startFleet, type Fleet } from '../src/runner.ts';
 import { isPortOpen } from '../src/ports.ts';
-import { FAKE, fake, freePort, setup, sleep } from './helpers.ts';
+import { FAKE, fake, freePort, setup, sleep, tempDir } from './helpers.ts';
 
 async function waitStatus(fleet: Fleet, name: string, status: string, timeout = 15_000): Promise<void> {
   const deadline = Date.now() + timeout;
@@ -91,6 +94,115 @@ test('.env: 따옴표 값 뒤의 주석을 떼어 낸다', () => {
     C: 'has # inside',
     D: '"a" "b"',
   });
+});
+
+test('.env: 큰따옴표 안의 이스케이프를 한 번만 풀고, 모르는 이스케이프는 그대로 둔다', () => {
+  assert.deepEqual(parseEnv('A="x\\\\ny"\nB="a\\\\"\nC="1\\n2"\nD="C:\\path"'), {
+    A: 'x\\ny',
+    B: 'a\\',
+    C: '1\n2',
+    D: 'C:\\path',
+  });
+});
+
+test('잘못된 타입의 설정 값은 다른 값으로 바뀌지 않고 오류로 알린다', () => {
+  const config = normalizeConfig(
+    {
+      build_concurrency: true,
+      env: ['A=1'],
+      log_dir: { a: 1 },
+      infra: { stop_on_exit: 'false' },
+      services: {
+        a: { cmd: 'x', port: true, max_restarts: '', env: { B: { c: 1 } } },
+        b: { cmd: { run: 'x' }, dir: ['b'], env_file: true },
+        c: { jar: true },
+        d: { cmd: 'x', java_opts: '-Xmx1g' },
+        e: { cmd: 'x', stop_timeout: 1e10, health: { http: 'http://', interval: 3e6 } },
+      },
+    },
+    '/p',
+  );
+  assert.deepEqual(config.errors, [
+    'a: port must be an integer between 1 and 65535.',
+    'a: env.B must be a single value, not a list or mapping.',
+    'a: max_restarts must be a whole number of 0 or more.',
+    'b: cmd must be a shell command.',
+    'b: dir must be a folder path.',
+    'b: env_file must be a file path.',
+    'c: jar must be a jar path, e.g. build/libs/*.jar.',
+    'd: java_opts only applies to jar services; put JVM options in cmd instead.',
+    'e: health.interval is too long; use at most 2147483 seconds (about 24 days).',
+    'e: health.http must be an http(s) URL.',
+    'e: stop_timeout is too long; use at most 2147483 seconds (about 24 days).',
+    'infra.stop_on_exit must be true or false.',
+    'env must be a "KEY: value" mapping.',
+    'log_dir must be a folder path.',
+    'build_concurrency must be a whole number of 1 or more.',
+  ]);
+  assert.equal(config.infra?.stopOnExit, false);
+  assert.equal(config.services.a?.port, null);
+  assert.equal(config.logDir, path.resolve('/p', '.devfleet/logs'));
+});
+
+test('health: tcp와 http를 함께 쓰거나 포트 없이 tcp를 쓰면 이유를 알려 준다', () => {
+  const config = normalizeConfig(
+    { services: { a: { cmd: 'x', health: 'tcp' }, b: { cmd: 'x', health: { http: 'http://127.0.0.1/', tcp: 9000 } } } },
+    '/p',
+  );
+  assert.deepEqual(config.errors, [
+    'a: health: tcp needs a port; set port, or use health: { tcp: <port> }.',
+    'b: use either health.http or health.tcp, not both.',
+  ]);
+});
+
+test('알 수 없는 설정 키는 오류로 알리고 비슷한 키를 제안하며, x- 키는 허용한다', () => {
+  const config = normalizeConfig(
+    {
+      'x-common': { anything: 1 },
+      service: {},
+      infra: { compose: 'a.yaml' },
+      services: {
+        a: { cmd: 'x', depend_on: ['b'], command: 'y', 'x-note': 'ok', health: { url: 'http://a/' }, build: { cmd: 'b', dirr: 'x' } },
+      },
+    },
+    '/p',
+  );
+  assert.deepEqual(config.errors, [
+    'unknown setting "service" (did you mean "services"?).',
+    'a: unknown setting "depend_on" (did you mean "depends_on"?).',
+    'a: unknown setting "command" (did you mean "cmd"?).',
+    'a: unknown setting "build.dirr" (did you mean "build.dir"?).',
+    'a: unknown setting "health.url".',
+    'unknown setting "infra.compose".',
+  ]);
+});
+
+test('constructor 같은 이름이 서비스나 그룹 조회를 속이지 않는다', () => {
+  const config = normalizeConfig(
+    { services: { a: { cmd: 'x', depends_on: ['constructor'] }, b: { cmd: 'x' } }, groups: { toString: ['b'] } },
+    '/p',
+  );
+  assert.deepEqual(config.errors, ["a: depends_on refers to undefined service 'constructor'."]);
+  const ok = normalizeConfig({ services: { b: { cmd: 'x' } }, groups: { toString: ['b'] } }, '/p');
+  assert.deepEqual(ok.errors, []);
+  assert.deepEqual(resolveTargets(ok, ['toString']), ['b']);
+  assert.throws(() => resolveTargets(ok, ['hasOwnProperty']), /Unknown service or group: hasOwnProperty/);
+});
+
+test('YAML 병합 키(<<)로 공통 설정을 여러 서비스에 나눠 쓸 수 있다', (t) => {
+  const dir = tempDir('devfleet-merge-');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'devfleet.yaml');
+  fs.writeFileSync(
+    file,
+    'x-spring: &spring\n  restart: on-failure\n  stop_timeout: 30\nservices:\n  a:\n    <<: *spring\n    cmd: ./a\n  b:\n    <<: *spring\n    cmd: ./b\n    restart: no\n',
+  );
+  const config = loadConfig(file);
+  assert.deepEqual(config.errors, []);
+  assert.equal(config.services.a?.restart, 'on-failure');
+  assert.equal(config.services.a?.stopTimeout, 30);
+  assert.equal(config.services.b?.restart, 'no');
+  assert.equal(config.services.b?.stopTimeout, 30);
 });
 
 test('sleep: 이미 취소된 신호면 바로 끝나고, 끝난 뒤에는 abort 리스너를 남기지 않는다', async () => {
