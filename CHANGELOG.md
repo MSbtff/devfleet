@@ -20,6 +20,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - When `java` is OpenJ9 (IBM Semeru), jar services get `-Xshareclasses` with one class cache in `.devfleet/j9cache` shared by all of them, plus `-Xtune:virtualized`, unless `java_opts` set their own. In a 9-service project this cut Java memory from 3.3 GB to 1.7 GB.
 - `devfleet up` warns when many jar services run without a heap limit for the machine's memory, since each JVM may otherwise grow to a quarter of it.
 
+### Fixed
+
+- `devfleet init` names services after non-English folders too (`결제서비스` used to become an empty name, which made the generated config invalid), numbers repeated names `api`, `api-2`, `api-3` instead of `api-2-2`, and quotes values such as `true`, `null`, or `123` so they stay strings. A build file it can't read is skipped instead of stopping `init`.
+- Unknown options are errors instead of being ignored, so a typo like `devfleet up --nobuild` no longer builds anyway. `--only --quiet` and `--config=` report the missing value instead of taking `--quiet` or an empty path.
+- `devfleet toString` and other built-in object names are reported as unknown commands instead of exiting 0.
+- `devfleet logs` and `devfleet down` explain that `tail` or `docker` could not be run instead of printing a stack trace.
+
 ## [0.2.0] - 2026-11-20
 
 ### Added

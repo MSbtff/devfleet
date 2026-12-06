@@ -12,7 +12,7 @@ import { detectProject, renderConfig } from './init.ts';
 import { isPortOpen, findListeners, describeListeners } from './ports.ts';
 import { checkOnce, describeHealth } from './health.ts';
 import type { Config } from './types.ts';
-import { parseArgs, type Args } from './args.ts';
+import { parseArgs, unknownFlags, type Args } from './args.ts';
 
 const { version } = createRequire(import.meta.url)('../package.json') as { version: string };
 
@@ -257,7 +257,9 @@ function cmdLogs(opts: Args): void {
   const file = path.join(config.logDir, `${name}.log`);
   if (!fs.existsSync(file)) fail(`No logs yet: ${path.relative(process.cwd(), file)}`);
   const args = ['-n', str(opts.n) ?? '100', ...(opts.follow ? ['-f'] : []), file];
-  spawn('tail', args, { stdio: 'inherit' }).on('exit', (code) => process.exit(code ?? 0));
+  spawn('tail', args, { stdio: 'inherit' })
+    .on('error', (err) => fail(`Could not run tail: ${err.message}. Open ${path.relative(process.cwd(), file)} instead.`))
+    .on('exit', (code) => process.exit(code ?? 0));
 }
 
 async function cmdDown(opts: Args): Promise<void> {
@@ -268,21 +270,22 @@ async function cmdDown(opts: Args): Promise<void> {
     if (stopped) return;
     fail('No infra is configured.');
   }
-  spawn('docker', composeArgs(config.infra, 'stop'), { cwd: config.root, stdio: 'inherit' }).on('exit', (code) =>
-    process.exit(code ?? 1),
-  );
+  spawn('docker', composeArgs(config.infra, 'stop'), { cwd: config.root, stdio: 'inherit' })
+    .on('error', (err) => fail(`Could not run docker to stop the infra containers: ${err.message}. Check that Docker is installed.`))
+    .on('exit', (code) => process.exit(code ?? 1));
 }
 
-const COMMANDS: Record<string, (opts: Args) => void | Promise<void>> = {
-  init: cmdInit,
-  up: cmdUp,
-  status: cmdStatus,
-  ps: cmdStatus,
-  restart: (opts) => cmdControl(opts, 'restart'),
-  stop: (opts) => cmdControl(opts, 'stop'),
-  logs: cmdLogs,
-  down: cmdDown,
-};
+const COMMANDS = new Map<string, { run: (opts: Args) => void | Promise<void>; flags: readonly string[] }>([
+  ['init', { run: cmdInit, flags: ['jar', 'print', 'force'] }],
+  ['up', { run: cmdUp, flags: ['deps', 'infra', 'down', 'build', 'only', 'quiet', 'dry-run'] }],
+  ['status', { run: cmdStatus, flags: [] }],
+  ['ps', { run: cmdStatus, flags: [] }],
+  ['restart', { run: (opts) => cmdControl(opts, 'restart'), flags: ['build'] }],
+  ['stop', { run: (opts) => cmdControl(opts, 'stop'), flags: [] }],
+  ['logs', { run: cmdLogs, flags: ['follow', 'n'] }],
+  ['down', { run: cmdDown, flags: [] }],
+]);
+const COMMON_FLAGS = ['config', 'help', 'version'];
 
 let opts: Args;
 try {
@@ -296,9 +299,11 @@ if (opts.version) {
 } else if (opts.help || !command || command === 'help') {
   process.stdout.write(HELP);
 } else {
-  const run = COMMANDS[command];
-  if (!run) fail(`Unknown command: ${command}\n\n${HELP}`);
-  Promise.resolve(run(opts)).catch((err: Error) =>
+  const entry = COMMANDS.get(command);
+  if (!entry) fail(`Unknown command: ${command}\n\n${HELP}`);
+  const unknown = unknownFlags(opts, [...COMMON_FLAGS, ...entry.flags]);
+  if (unknown.length) fail(`Unknown option for devfleet ${command}: ${unknown.join(', ')}. Run devfleet --help to see the options.`);
+  Promise.resolve(entry.run(opts)).catch((err: Error) =>
     fail(err instanceof UnsafeControlDirError ? err.message : (err.stack ?? err.message)),
   );
 }

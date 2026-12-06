@@ -2,9 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { parseArgs } from '../src/args.ts';
+import { parseArgs, unknownFlags } from '../src/args.ts';
 import { isPortOpen } from '../src/ports.ts';
 import { CLI, fake, freePort, tempDir } from './helpers.ts';
 
@@ -92,6 +92,14 @@ test('parseArgs: 위치 인자, 긴/짧은 옵션, 별칭, --no-*, --', () => {
 test('parseArgs: 값이 필요한 옵션에 값이 없으면 예외', () => {
   assert.throws(() => parseArgs(['up', '--only']), /--only needs a value/);
   assert.throws(() => parseArgs(['-c']), /--config needs a value/);
+  assert.throws(() => parseArgs(['up', '--only', '--quiet']), /--only needs a value/, '다음 옵션을 값으로 삼키지 않는다');
+  assert.throws(() => parseArgs(['up', '--config=']), /--config needs a value/);
+  assert.deepEqual(parseArgs(['up', '--only=-x']), { _: ['up'], only: '-x' });
+});
+
+test('unknownFlags: 명령이 모르는 옵션을 입력한 모양대로 알려 준다', () => {
+  const opts = parseArgs(['up', '--nobuild', '--no-dpes', '-x', '--quiet', '-c', 'f.yaml']);
+  assert.deepEqual(unknownFlags(opts, ['config', 'quiet', 'build', 'deps']), ['--nobuild', '--no-dpes', '-x']);
 });
 
 test('--version, 도움말, 알 수 없는 명령', async () => {
@@ -113,6 +121,19 @@ test('--version, 도움말, 알 수 없는 명령', async () => {
   const missing = await run(['up', '--config'], cwd);
   assert.equal(missing.code, 1);
   assert.match(missing.stderr, /--config needs a value/);
+
+  const typo = await run(['up', '--nobuild'], cwd);
+  assert.equal(typo.code, 1);
+  assert.match(typo.stderr, /Unknown option for devfleet up: --nobuild/);
+  const wrongCommand = await run(['status', '--follow'], cwd);
+  assert.equal(wrongCommand.code, 1);
+  assert.match(wrongCommand.stderr, /Unknown option for devfleet status: --follow/);
+
+  for (const name of ['toString', 'constructor', '__proto__']) {
+    const proto = await run([name], cwd);
+    assert.equal(proto.code, 1, name);
+    assert.match(proto.stderr, new RegExp(`Unknown command: ${name}`));
+  }
 });
 
 test('설정 파일이 없거나 잘못되면 이유와 함께 exit 1', async () => {
@@ -273,6 +294,20 @@ test('up: Ctrl+C 두 번이면 stop_timeout을 기다리지 않고 강제 종료
     up.child.kill('SIGKILL');
   }
   assert.equal(await isPortOpen(port), false);
+});
+
+test('logs, down: tail이나 docker가 없으면 스택트레이스 대신 이유를 알려 준다', () => {
+  const root = project({ infra: { services: ['db'] }, services: { api: { cmd: 'true' } } });
+  fs.mkdirSync(path.join(root, '.devfleet', 'logs'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.devfleet', 'logs', 'api.log'), 'hello\n');
+  const env = { ...process.env, NO_COLOR: '1', PATH: tempDir('devfleet-empty-path-') };
+  const logs = spawnSync(process.execPath, [CLI, 'logs', 'api'], { cwd: root, env, encoding: 'utf8' });
+  assert.equal(logs.status, 1);
+  assert.match(logs.stderr, /Could not run tail: .*ENOENT/);
+  assert.doesNotMatch(logs.stderr, /at .*node:/);
+  const down = spawnSync(process.execPath, [CLI, 'down'], { cwd: root, env, encoding: 'utf8' });
+  assert.equal(down.status, 1);
+  assert.match(down.stderr, /Could not run docker to stop the infra containers: .*ENOENT/);
 });
 
 test('down: infra 설정이 없으면 exit 1', async () => {
