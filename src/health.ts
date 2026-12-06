@@ -5,15 +5,16 @@ export type WaitResult = 'healthy' | 'exited' | 'timeout' | 'aborted';
 
 export const sleep = (ms: number, signal?: AbortSignal): Promise<void> =>
   new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms);
-    signal?.addEventListener(
-      'abort',
-      () => {
-        clearTimeout(timer);
-        resolve();
-      },
-      { once: true },
-    );
+    if (signal?.aborted) return resolve();
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
   });
 
 export async function checkOnce(health: Health): Promise<boolean> {
@@ -54,7 +55,9 @@ export async function waitHealthy(
   for (;;) {
     if (signal?.aborted) return 'aborted';
     if (!alive()) return 'exited';
-    if (await checkOnce(health)) return alive() ? 'healthy' : 'exited';
+    const healthy = await checkOnce(health);
+    if (signal?.aborted) return 'aborted';
+    if (healthy) return alive() ? 'healthy' : 'exited';
     if (Date.now() >= deadline) return 'timeout';
     await sleep(interval, signal);
   }

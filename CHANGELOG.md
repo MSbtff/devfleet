@@ -22,6 +22,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- After `devfleet stop <name>`, shutting down no longer kills whatever later took over that service's port, such as the same app started from an IDE.
+- `devfleet stop` and `restart` no longer wait up to the health timeout (180s by default) when a service is in the middle of an automatic restart.
+- Shutting down while a service was about to start no longer leaves that process running in the background.
+- `stop_timeout`, `health.timeout`, `health.interval`, `health.tcp`, `health.http`, `infra.timeout`, and `build_concurrency` are checked when the config is read. Values like `15s` used to become NaN, so a stop or a health check could wait forever. `health: { tcp: true }` now means the service's port.
+- Service names may use only letters, digits, and `. _ - @ +`. A `/` used to crash `devfleet up` on the log file path, and a space made the service unreachable by `devfleet restart` and `stop`. A service can't be named `infra` when `infra:` is set.
+- `devfleet restart` from another terminal now shows the last lines of a service that failed, not only the header.
+- If the control socket can't be opened, `devfleet up` keeps running without it instead of exiting and leaving the services behind.
+- `devfleet up` exits with code 1 when a service crashed during startup and the rest were already running elsewhere, and keeps running while a service waits for an automatic restart.
+- `.env` values in quotes may be followed by a `# comment`.
+- Waiting no longer leaves a listener behind on every poll, and a health check that passes during shutdown no longer marks the service ready.
 - `devfleet init` names services after non-English folders too (`결제서비스` used to become an empty name, which made the generated config invalid), numbers repeated names `api`, `api-2`, `api-3` instead of `api-2-2`, and quotes values such as `true`, `null`, or `123` so they stay strings. A build file it can't read is skipped instead of stopping `init`.
 - Unknown options are errors instead of being ignored, so a typo like `devfleet up --nobuild` no longer builds anyway. `--only --quiet` and `--config=` report the missing value instead of taking `--quiet` or an empty path.
 - `devfleet toString` and other built-in object names are reported as unknown commands instead of exiting 0.
