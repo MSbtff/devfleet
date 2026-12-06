@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -253,6 +254,27 @@ test('up: 준비된 서비스가 모두 죽으면 exit 1', async () => {
   assert.equal(result.code, 1);
   assert.match(result.stdout, /✖ flaky exited \(code 4\)/);
   assert.match(result.stdout, /Every service started by devfleet has exited/);
+});
+
+test('up: 시작하는 동안 죽은 서비스와 외부 서비스만 남으면 실패로 보고 exit 1', async () => {
+  const [port, externalPort] = await Promise.all([freePort(), freePort()]);
+  const external = http
+    .createServer((_req, res) => setTimeout(() => res.end('ok'), 1500))
+    .listen(externalPort, '127.0.0.1');
+  try {
+    const root = project({
+      services: {
+        flaky: { cmd: fake(`--port=${port} --crash-after-ready=500`), port, health: { tcp: true, interval: 0.1 } },
+        ext: { cmd: 'exit 1', port: externalPort, depends_on: ['flaky'], health: `http://127.0.0.1:${externalPort}/` },
+      },
+    });
+    const result = await run(['up'], root);
+    assert.equal(result.code, 1);
+    assert.match(result.stdout, /✖ crashed/);
+    assert.match(result.stdout, /No services are running; exiting/);
+  } finally {
+    external.close();
+  }
 });
 
 test('up: Ctrl+C 두 번이면 stop_timeout을 기다리지 않고 강제 종료한다', async () => {
