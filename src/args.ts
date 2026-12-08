@@ -26,12 +26,25 @@ export function parseArgs(argv: readonly string[]): Args {
       continue;
     }
     if (VALUE_FLAGS.has(key)) {
-      const value = long?.[2] ?? argv[++i];
-      if (value == null) throw new Error(`--${key} needs a value.`);
+      const inline = long?.[2];
+      const value = inline ?? argv[i + 1];
+      if (value == null || value === '' || (inline == null && /^-./.test(value))) throw new Error(`--${key} needs a value.`);
+      if (inline == null) i += 1;
       opts[key] = value;
     } else {
       opts[key] = long?.[2] ?? true;
     }
   }
   return opts;
+}
+
+export function flagLabel(key: string, value: Args[string]): string {
+  if (value === false) return `--no-${key}`;
+  return key.length === 1 ? `-${key}` : `--${key}`;
+}
+
+export function unknownFlags(opts: Args, allowed: readonly string[]): string[] {
+  return Object.keys(opts)
+    .filter((key) => key !== '_' && !allowed.includes(key))
+    .map((key) => flagLabel(key, opts[key]));
 }

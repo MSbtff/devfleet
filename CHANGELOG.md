@@ -32,6 +32,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - `devfleet up` exits with code 1 when a service crashed during startup and the rest were already running elsewhere, and keeps running while a service waits for an automatic restart.
 - `.env` values in quotes may be followed by a `# comment`.
 - Waiting no longer leaves a listener behind on every poll, and a health check that passes during shutdown no longer marks the service ready.
+- `devfleet init` names services after non-English folders too (`결제서비스` used to become an empty name, which made the generated config invalid), numbers repeated names `api`, `api-2`, `api-3` instead of `api-2-2`, and quotes values such as `true`, `null`, or `123` so they stay strings. A build file it can't read is skipped instead of stopping `init`.
+- Unknown options are errors instead of being ignored, so a typo like `devfleet up --nobuild` no longer builds anyway. `--only --quiet` and `--config=` report the missing value instead of taking `--quiet` or an empty path.
+- `devfleet toString` and other built-in object names are reported as unknown commands instead of exiting 0.
+- `devfleet logs` and `devfleet down` explain that `tail` or `docker` could not be run instead of printing a stack trace.
+- Unknown settings in `devfleet.yaml` are errors and suggest the closest one, so `depend_on` or `health: { url: … }` are no longer ignored. Keys starting with `x-` are allowed, and YAML `<<: *anchor` merges now apply instead of being dropped.
+- Settings of the wrong type are errors instead of being converted: `port: true` used to become port 1, `infra.stop_on_exit: "false"` meant true, and a mapping under `cmd`, `dir`, `env`, or `log_dir` became `[object Object]`. `health` URLs must be valid, `health.http` and `health.tcp` can't both be set, `java_opts` on a `cmd` service is reported, and times over 2147483 seconds, which made Node fire the timer at once, are rejected.
+- A service or group named after a built-in object property such as `constructor` or `toString` is looked up correctly: `depends_on: [constructor]` used to pass the check and `devfleet up constructor` crashed.
+- Escapes in double-quoted `.env` values are read once, so `\\n` stays a backslash and `n`.
 
 ## [0.2.0] - 2026-11-20
 

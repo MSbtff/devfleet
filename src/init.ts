@@ -89,8 +89,9 @@ export function detectProject(
 
   const usedNames = new Set<string>();
   for (const app of apps) {
-    let name = app.composeName ?? kebab(path.basename(app.dir));
-    while (usedNames.has(name)) name += '-2';
+    const base = app.composeName ?? kebab(path.basename(app.dir));
+    let name = base;
+    for (let n = 2; usedNames.has(name); n += 1) name = `${base}-${n}`;
     usedNames.add(name);
     app.name = name;
   }
@@ -188,8 +189,8 @@ function walk(dir: string, depth: number, acc: FoundApp[]): void {
   if (buildFile) {
     const resources = path.join(dir, 'src', 'main', 'resources');
     const appConfig = APP_CONFIGS.map((f) => path.join(resources, f)).find((f) => fs.existsSync(f));
-    const buildText = fs.readFileSync(path.join(dir, buildFile), 'utf8');
-    if (appConfig && /org\.springframework\.boot|spring-boot/.test(buildText)) {
+    const buildText = appConfig ? readText(path.join(dir, buildFile)) : null;
+    if (appConfig && buildText && /org\.springframework\.boot|spring-boot/.test(buildText)) {
       acc.push({ dir, buildFile, buildText, appConfig });
     }
   }
@@ -407,18 +408,33 @@ export function renderConfig(project: DetectedProject): string {
   return `${lines.join('\n')}\n`;
 }
 
-function scalar(value: string): string {
-  return /^[A-Za-z0-9_./][A-Za-z0-9_./ :=-]*$/.test(value) && !/: |\s#|:$|\s$/.test(value)
-    ? value
-    : JSON.stringify(value);
+function readText(file: string): string | null {
+  try {
+    return fs.readFileSync(file, 'utf8');
+  } catch {
+    return null;
+  }
 }
 
-function kebab(name: string): string {
-  return name
-    .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
-    .replace(/[^A-Za-z0-9]+/g, '-')
-    .replace(/^-|-$/g, '')
-    .toLowerCase();
+export function scalar(value: string): string {
+  const plain = /^[A-Za-z0-9_./][A-Za-z0-9_./ :=-]*$/.test(value) && !/: |\s#|:$|\s$/.test(value);
+  if (!plain) return JSON.stringify(value);
+  try {
+    return YAML.parse(value) === value ? value : JSON.stringify(value);
+  } catch {
+    return JSON.stringify(value);
+  }
+}
+
+export function kebab(name: string): string {
+  return (
+    name
+      .normalize('NFC')
+      .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
+      .replace(/[^\p{L}\p{M}\p{N}]+/gu, '-')
+      .replace(/^-+|-+$/g, '')
+      .toLowerCase() || 'app'
+  );
 }
 
 function toPort(value: string | null): number | null {

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import YAML from 'yaml';
-import { detectProject, renderConfig, resolvePlaceholders } from '../src/init.ts';
+import { detectProject, kebab, renderConfig, resolvePlaceholders, scalar } from '../src/init.ts';
 import { normalizeConfig } from '../src/config.ts';
 
 function write(root: string, rel: string, text: string): void {
@@ -170,4 +170,40 @@ test('init --jar: bootRun 대신 jar를 빌드하고 java -jar로 실행하는 �
   assert.equal(config.services['account-service']?.jar, 'build/libs/*.jar');
   assert.equal(config.services['account-service']?.cmd, '');
   assert.equal(config.services['account-service']?.javaOpts, '-XX:TieredStopAtLevel=1', 'bootRun과 같은 JIT 설정');
+});
+
+test('init: 한글 폴더 이름도 서비스 이름이 되고, 같은 이름은 -2, -3으로 구분한다', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'devfleet-init-names-'));
+  for (const dir of ['결제서비스'.normalize('NFD'), 'a/api', 'b/api', 'c/api', '★']) {
+    write(root, `${dir}/build.gradle`, BOOT);
+    write(root, `${dir}/src/main/resources/application.yml`, 'server:\n  port: 8080\n');
+  }
+  const project = detectProject(root, { useDocker: false });
+  assert.deepEqual(project.apps.map((a) => a.name).sort(), ['api', 'api-2', 'api-3', 'app', '결제서비스']);
+  const config = normalizeConfig(YAML.parse(renderConfig(project)), root);
+  assert.deepEqual(config.errors, []);
+  assert.deepEqual(Object.keys(config.services).sort(), ['api', 'api-2', 'api-3', 'app', '결제서비스']);
+});
+
+test('init: 읽을 수 없는 빌드 파일은 건너뛴다', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'devfleet-init-unreadable-'));
+  write(root, 'locked/build.gradle', BOOT);
+  write(root, 'locked/src/main/resources/application.yml', 'server:\n  port: 8080\n');
+  fs.chmodSync(path.join(root, 'locked/build.gradle'), 0o000);
+  try {
+    assert.deepEqual(detectProject(root, { useDocker: false }).apps, []);
+  } finally {
+    fs.chmodSync(path.join(root, 'locked/build.gradle'), 0o644);
+  }
+});
+
+test('kebab, scalar: 이름과 YAML 값을 안전하게 만든다', () => {
+  assert.equal(kebab('AccountService'), 'account-service');
+  assert.equal(kebab('결제_Service'), '결제-service');
+  assert.equal(kebab('---'), 'app');
+  for (const value of ['true', 'null', '123', '1.5', '~', 'yes', 'account-service', 'build/libs/*.jar', '결제', 'a: b']) {
+    assert.equal(YAML.parse(`key: ${scalar(value)}`).key, value, value);
+  }
+  assert.equal(scalar('account-service'), 'account-service');
+  assert.equal(scalar('true'), '"true"');
 });

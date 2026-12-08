@@ -9,6 +9,13 @@ const DEFAULT_HEALTH_TIMEOUT = 180;
 const DEFAULT_MAX_RESTARTS = 3;
 const DEFAULT_STOP_TIMEOUT = 15;
 const SERVICE_NAME = /^[\p{L}\p{N}_][\p{L}\p{M}\p{N}._@+-]{0,127}$/u;
+const MAX_SECONDS = 2_147_483;
+const TOP_KEYS = ['env_file', 'env', 'restart', 'max_restarts', 'java_opts', 'services', 'groups', 'infra', 'log_dir', 'build_concurrency', 'gradle_daemon'];
+const SERVICE_KEYS = ['dir', 'cmd', 'build', 'jar', 'java_opts', 'env', 'env_file', 'depends_on', 'port', 'health', 'stop_timeout', 'restart', 'max_restarts'];
+const HEALTH_KEYS = ['http', 'tcp', 'timeout', 'interval'];
+const INFRA_KEYS = ['compose_file', 'compose_files', 'services', 'stop_on_exit', 'timeout'];
+const BUILD_KEYS = ['cmd', 'dir'];
+const ALIASES: Record<string, string> = { command: 'cmd', environment: 'env', working_dir: 'dir', healthcheck: 'health' };
 
 export function findConfig(start: string = process.cwd()): string | null {
   let dir = path.resolve(start);
@@ -33,7 +40,7 @@ export function parseEnv(text: string): Record<string, string> {
     const [, key, rawValue] = match as [string, string, string];
     const double = /^"((?:[^"\\]|\\.)*)"\s*(?:#.*)?$/.exec(rawValue);
     const single = /^'([^']*)'\s*(?:#.*)?$/.exec(rawValue);
-    if (double) env[key] = double[1]!.replace(/\\n/g, '\n').replace(/\\"/g, '"');
+    if (double) env[key] = double[1]!.replace(/\\([nrt"\\])/g, (_, c: string) => ({ n: '\n', r: '\r', t: '\t' })[c] ?? c);
     else if (single) env[key] = single[1]!;
     else env[key] = rawValue.replace(/\s+#.*$/, '');
   }
@@ -50,7 +57,7 @@ export function loadConfig(file: string): Config {
   const root = path.dirname(path.resolve(file));
   let raw: unknown;
   try {
-    raw = YAML.parse(fs.readFileSync(file, 'utf8')) ?? {};
+    raw = YAML.parse(fs.readFileSync(file, 'utf8'), { merge: true }) ?? {};
   } catch (err) {
     throw new Error(`Cannot read ${path.basename(file)}: ${(err as Error).message}`);
   }
@@ -63,13 +70,14 @@ export function normalizeConfig(raw: unknown, root: string): Config {
   const errors: string[] = [];
   const data = isRecord(raw) ? raw : {};
   if (raw != null && !isRecord(raw)) errors.push('The top level of the config file must be a "key: value" mapping.');
+  checkKeys(data, TOP_KEYS, '', '', errors);
 
   const defaults = {
     restart: normalizeRestart(data.restart, 'restart', 'no', errors),
     maxRestarts: normalizeCount(data.max_restarts, 'max_restarts', DEFAULT_MAX_RESTARTS, errors),
     javaOpts: normalizeJavaOpts(data.java_opts, 'java_opts', errors),
   };
-  const services: Record<string, Service> = {};
+  const services: Record<string, Service> = Object.create(null);
   const rawServices = data.services ?? {};
   if (!isRecord(rawServices)) {
     errors.push('services must be a "name: settings" mapping.');
@@ -84,22 +92,26 @@ export function normalizeConfig(raw: unknown, root: string): Config {
       } else if (name === 'infra' && isRecord(data.infra)) {
         errors.push('infra: this name is taken by the infra containers; rename the service.');
       }
-      if (s.cmd && s.jar) errors.push(`${name}: use either cmd or jar, not both.`);
-      else if (!s.cmd && !s.jar) errors.push(`${name}: cmd is required (or jar, to run a jar with java -jar).`);
-      const dir = path.resolve(root, String(s.dir ?? '.'));
-      const port = s.port == null ? null : Number(s.port);
-      if (port != null && !(Number.isInteger(port) && port > 0 && port < 65536)) {
-        errors.push(`${name}: port must be an integer between 1 and 65535.`);
-      }
+      checkKeys(s, SERVICE_KEYS, `${name}: `, '', errors);
+      const cmd = text(s.cmd, `${name}: cmd`, 'a shell command', errors);
+      const jar = normalizeJar(s.jar, name, errors);
+      if (cmd && jar) errors.push(`${name}: use either cmd or jar, not both.`);
+      else if (!cmd && !jar && isBlank(s.cmd) && isBlank(s.jar)) errors.push(`${name}: cmd is required (or jar, to run a jar with java -jar).`);
+      if (cmd && !jar && s.java_opts != null) errors.push(`${name}: java_opts only applies to jar services; put JVM options in cmd instead.`);
+      const dir = path.resolve(root, text(s.dir, `${name}: dir`, 'a folder path', errors) ?? '.');
+      const rawPort = s.port == null ? null : integer(s.port);
+      const port = rawPort != null && Number.isInteger(rawPort) && rawPort > 0 && rawPort < 65536 ? rawPort : null;
+      if (rawPort != null && port == null) errors.push(`${name}: port must be an integer between 1 and 65535.`);
+      const envFile = text(s.env_file, `${name}: env_file`, 'a file path', errors);
       services[name] = {
         name,
         dir,
-        cmd: s.cmd == null ? '' : String(s.cmd),
+        cmd: cmd ?? '',
         build: normalizeBuild(s.build, dir, root, name, errors),
-        jar: normalizeJar(s.jar, name, errors),
+        jar,
         javaOpts: [defaults.javaOpts, normalizeJavaOpts(s.java_opts, `${name}: java_opts`, errors)].filter(Boolean).join(' '),
-        env: stringifyEnv(s.env),
-        envFile: s.env_file ? path.resolve(root, String(s.env_file)) : null,
+        env: normalizeEnv(s.env, `${name}: env`, errors),
+        envFile: envFile ? path.resolve(root, envFile) : null,
         dependsOn: toList(s.depends_on),
         port,
         health: normalizeHealth(s.health, port, name, errors),
@@ -118,7 +130,8 @@ export function normalizeConfig(raw: unknown, root: string): Config {
   const cycle = errors.length ? null : findCycle(services);
   if (cycle) errors.push(`Dependency cycle: ${cycle.join(' → ')}`);
 
-  const groups: Record<string, string[]> = {};
+  const groups: Record<string, string[]> = Object.create(null);
+  if (data.groups != null && !isRecord(data.groups)) errors.push('groups must be a "name: [services]" mapping.');
   for (const [group, list] of Object.entries(isRecord(data.groups) ? data.groups : {})) {
     if (services[group]) errors.push(`groups.${group}: a group cannot have the same name as a service.`);
     groups[group] = toList(list);
@@ -128,25 +141,30 @@ export function normalizeConfig(raw: unknown, root: string): Config {
   }
 
   let infra: Infra | null = null;
+  if (data.infra != null && !isRecord(data.infra)) errors.push('infra must be a mapping such as { compose_file: compose.yaml, services: [db] }.');
   if (isRecord(data.infra)) {
+    checkKeys(data.infra, INFRA_KEYS, '', 'infra.', errors);
+    const stopOnExit = data.infra.stop_on_exit ?? false;
+    if (typeof stopOnExit !== 'boolean') errors.push('infra.stop_on_exit must be true or false.');
     infra = {
       composeFiles: toList(data.infra.compose_files ?? data.infra.compose_file ?? 'compose.yaml').map((f) =>
         path.resolve(root, f),
       ),
       services: toList(data.infra.services),
-      stopOnExit: Boolean(data.infra.stop_on_exit),
+      stopOnExit: stopOnExit === true,
       timeout: normalizeSeconds(data.infra.timeout, 'infra.timeout', DEFAULT_HEALTH_TIMEOUT, errors),
     };
   }
 
+  const envFile = text(data.env_file, 'env_file', 'a file path', errors);
   return {
     root,
-    envFile: data.env_file ? path.resolve(root, String(data.env_file)) : null,
-    env: stringifyEnv(data.env),
+    envFile: envFile ? path.resolve(root, envFile) : null,
+    env: normalizeEnv(data.env, 'env', errors),
     services,
     groups,
     infra,
-    logDir: path.resolve(root, String(data.log_dir ?? '.devfleet/logs')),
+    logDir: path.resolve(root, text(data.log_dir, 'log_dir', 'a folder path', errors) ?? '.devfleet/logs'),
     buildConcurrency: normalizeBuildConcurrency(data.build_concurrency, errors),
     gradleDaemon: normalizeGradleDaemon(data.gradle_daemon, errors),
     errors,
@@ -157,14 +175,20 @@ function normalizeHealth(health: unknown, port: number | null, name: string, err
   const base = { timeout: DEFAULT_HEALTH_TIMEOUT, interval: 1 };
   if (health == null) return port ? { ...base, type: 'tcp', port } : { ...base, type: 'none' };
   if (typeof health === 'string') {
-    if (/^https?:\/\//.test(health)) return { ...base, type: 'http', url: health };
+    if (isHttpUrl(health)) return { ...base, type: 'http', url: health };
     if (health === 'none') return { ...base, type: 'none' };
     if (health === 'tcp' && port) return { ...base, type: 'tcp', port };
-    errors.push(`${name}: health must be an http(s) URL, "tcp", or "none".`);
+    if (health === 'tcp') errors.push(`${name}: health: tcp needs a port; set port, or use health: { tcp: <port> }.`);
+    else errors.push(`${name}: health must be an http(s) URL, "tcp", or "none".`);
     return { ...base, type: 'none' };
   }
   if (!isRecord(health)) {
     errors.push(`${name}: invalid health setting.`);
+    return { ...base, type: 'none' };
+  }
+  checkKeys(health, HEALTH_KEYS, `${name}: `, 'health.', errors);
+  if (health.http != null && health.tcp != null) {
+    errors.push(`${name}: use either health.http or health.tcp, not both.`);
     return { ...base, type: 'none' };
   }
   const merged = {
@@ -172,14 +196,14 @@ function normalizeHealth(health: unknown, port: number | null, name: string, err
     interval: normalizeSeconds(health.interval, `${name}: health.interval`, base.interval, errors),
   };
   if (health.http != null) {
-    if (typeof health.http === 'string' && /^https?:\/\//.test(health.http)) return { ...merged, type: 'http', url: health.http };
+    if (isHttpUrl(health.http)) return { ...merged, type: 'http', url: health.http };
     errors.push(`${name}: health.http must be an http(s) URL.`);
     return { ...merged, type: 'none' };
   }
   if (health.tcp != null) {
     if (health.tcp === true && port) return { ...merged, type: 'tcp', port };
-    const tcp = Number(health.tcp);
-    if (typeof health.tcp !== 'boolean' && Number.isInteger(tcp) && tcp > 0 && tcp < 65536) return { ...merged, type: 'tcp', port: tcp };
+    const tcp = integer(health.tcp);
+    if (Number.isInteger(tcp) && tcp > 0 && tcp < 65536) return { ...merged, type: 'tcp', port: tcp };
     errors.push(`${name}: health.tcp must be a port number between 1 and 65535${port ? ' (or true for the service port)' : ''}.`);
     return { ...merged, type: 'none' };
   }
@@ -191,15 +215,17 @@ function normalizeBuild(value: unknown, dir: string, root: string, name: string,
   if (value == null || value === '') return null;
   if (typeof value === 'string') return { cmd: value, dir };
   if (isRecord(value) && typeof value.cmd === 'string' && value.cmd) {
-    return { cmd: value.cmd, dir: value.dir == null ? dir : path.resolve(root, String(value.dir)) };
+    checkKeys(value, BUILD_KEYS, `${name}: `, 'build.', errors);
+    const buildDir = text(value.dir, `${name}: build.dir`, 'a folder path', errors);
+    return { cmd: value.cmd, dir: buildDir == null ? dir : path.resolve(root, buildDir) };
   }
   errors.push(`${name}: build must be a shell command or { cmd, dir }.`);
   return null;
 }
 
 function normalizeJar(value: unknown, name: string, errors: string[]): string | null {
-  if (value == null || value === '') return null;
-  const jar = String(value);
+  const jar = text(value, `${name}: jar`, 'a jar path, e.g. build/libs/*.jar', errors);
+  if (!jar) return null;
   if (path.dirname(jar).includes('*')) {
     errors.push(`${name}: jar may use * only in the file name, e.g. build/libs/*.jar.`);
     return null;
@@ -234,6 +260,10 @@ function normalizeJavaOpts(value: unknown, label: string, errors: string[]): str
 function normalizeSeconds(value: unknown, label: string, fallback: number, errors: string[], { zero = false } = {}): number {
   if (value == null) return fallback;
   const seconds = typeof value === 'number' ? value : typeof value === 'string' && value.trim() ? Number(value) : NaN;
+  if (seconds > MAX_SECONDS) {
+    errors.push(`${label} is too long; use at most ${MAX_SECONDS} seconds (about 24 days).`);
+    return fallback;
+  }
   if (Number.isFinite(seconds) && (seconds > 0 || (zero && seconds === 0))) return seconds;
   errors.push(`${label} must be a number of seconds${zero ? ' (0 or more)' : ' greater than 0'}, e.g. ${fallback}.`);
   return fallback;
@@ -241,7 +271,7 @@ function normalizeSeconds(value: unknown, label: string, fallback: number, error
 
 function normalizeBuildConcurrency(value: unknown, errors: string[]): number {
   if (value == null) return 1;
-  const count = Number(value);
+  const count = integer(value);
   if (Number.isInteger(count) && count >= 1) return count;
   errors.push('build_concurrency must be a whole number of 1 or more.');
   return 1;
@@ -249,7 +279,7 @@ function normalizeBuildConcurrency(value: unknown, errors: string[]): number {
 
 function normalizeCount(value: unknown, label: string, fallback: number, errors: string[]): number {
   if (value == null) return fallback;
-  const count = Number(value);
+  const count = integer(value);
   if (Number.isInteger(count) && count >= 0) return count;
   errors.push(`${label} must be a whole number of 0 or more.`);
   return fallback;
@@ -262,9 +292,69 @@ function toList(value: unknown): string[] {
   return [String(value)];
 }
 
-function stringifyEnv(env: unknown): Record<string, string> {
+function normalizeEnv(env: unknown, label: string, errors: string[]): Record<string, string> {
   const result: Record<string, string> = {};
-  if (!isRecord(env)) return result;
-  for (const [key, value] of Object.entries(env)) result[key] = value == null ? '' : String(value);
+  if (env == null) return result;
+  if (!isRecord(env)) {
+    errors.push(`${label} must be a "KEY: value" mapping.`);
+    return result;
+  }
+  for (const [key, value] of Object.entries(env)) {
+    if (typeof value === 'object' && value !== null) errors.push(`${label}.${key} must be a single value, not a list or mapping.`);
+    else result[key] = value == null ? '' : String(value);
+  }
   return result;
+}
+
+function text(value: unknown, label: string, what: string, errors: string[]): string | null {
+  if (isBlank(value)) return null;
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  errors.push(`${label} must be ${what}.`);
+  return null;
+}
+
+function isBlank(value: unknown): boolean {
+  return value == null || value === '';
+}
+
+function integer(value: unknown): number {
+  if (typeof value === 'number') return value;
+  if (typeof value === 'string' && /^\s*\d+\s*$/.test(value)) return Number(value);
+  return NaN;
+}
+
+function isHttpUrl(value: unknown): value is string {
+  return typeof value === 'string' && /^https?:\/\//i.test(value) && URL.canParse(value);
+}
+
+function checkKeys(record: Record<string, unknown>, allowed: readonly string[], label: string, prefix: string, errors: string[]): void {
+  for (const key of Object.keys(record)) {
+    if (allowed.includes(key) || key.startsWith('x-')) continue;
+    const alias = ALIASES[key];
+    const near = alias && allowed.includes(alias) ? alias : closest(key, allowed);
+    errors.push(`${label}unknown setting "${prefix}${key}"${near ? ` (did you mean "${prefix}${near}"?)` : ''}.`);
+  }
+}
+
+function closest(key: string, candidates: readonly string[]): string | undefined {
+  let best: string | undefined;
+  let bestDistance = 3;
+  for (const candidate of candidates) {
+    const d = distance(key.toLowerCase(), candidate);
+    if (d < bestDistance) [best, bestDistance] = [candidate, d];
+  }
+  return best;
+}
+
+function distance(a: string, b: string): number {
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const row = [i];
+    for (let j = 1; j <= b.length; j++) {
+      row[j] = Math.min(prev[j]! + 1, row[j - 1]! + 1, prev[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    prev = row;
+  }
+  return prev[b.length]!;
 }
