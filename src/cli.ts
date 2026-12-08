@@ -23,6 +23,8 @@ Usage
                                  (--jar: build jars and run them with java -jar instead of bootRun)
   devfleet up [name...]          start services (or groups) in dependency order
   devfleet status                show each service's port and health
+  devfleet start <name...>       add services (and their dependencies) to the running \`devfleet up\`
+                                 (--no-deps: only check that dependencies are running; --no-build)
   devfleet restart <name...>     rebuild and restart services in the running \`devfleet up\`
                                  (--no-build: restart without rebuilding)
   devfleet stop <name...>        stop services in the running \`devfleet up\`
@@ -165,7 +167,9 @@ async function cmdUp(opts: Args): Promise<void> {
     const result =
       request.cmd === 'restart'
         ? await fleet.restart(request.names, { build: request.build !== false })
-        : await fleet.stopServices(request.names);
+        : request.cmd === 'start'
+          ? await fleet.start(request.names, { build: request.build !== false })
+          : await fleet.stopServices(request.names);
     unsubscribe();
     if (result.error) logger.system(`${request.cmd} failed: ${result.error}`);
     return reply.done({ ...result, pid: process.pid, rows: fleet.summarize() });
@@ -230,18 +234,21 @@ async function cmdStatus(opts: Args): Promise<void> {
   console.log(formatTable([['SERVICE', 'PORT', 'STATUS', 'FLEET', 'PROCESS'], ...withFleet]));
 }
 
-async function cmdControl(opts: Args, cmd: 'restart' | 'stop'): Promise<void> {
+async function cmdControl(opts: Args, cmd: 'restart' | 'start' | 'stop'): Promise<void> {
   const config = requireConfig(opts);
   if (!opts._.length) fail(`Name a service or group, e.g. devfleet ${cmd} account-service`);
   let names: string[];
   try {
-    names = resolveTargets(config, opts._, { withDeps: false });
+    names = resolveTargets(config, opts._, { withDeps: cmd === 'start' && opts.deps !== false });
   } catch (err) {
     fail((err as Error).message);
   }
-  const request = cmd === 'restart' ? { cmd, names, build: opts.build !== false } : { cmd, names };
+  const request = cmd === 'stop' ? { cmd, names } : { cmd, names, build: opts.build !== false };
   const result = await sendControl(controlPath(config), request, (line) => console.log(line));
-  if (!result) fail('No devfleet up is running for this project. Start one with `devfleet up`.');
+  if (!result) {
+    const hint = cmd === 'start' ? `Run devfleet up ${opts._.join(' ')} instead.` : 'Start one with `devfleet up`.';
+    fail(`No devfleet up is running for this project. ${hint}`);
+  }
   if (result.rows) {
     const affected = result.rows.filter((r) => names.includes(r.name));
     if (affected.length) console.log(formatSummary(affected));
@@ -280,6 +287,7 @@ const COMMANDS = new Map<string, { run: (opts: Args) => void | Promise<void>; fl
   ['up', { run: cmdUp, flags: ['deps', 'infra', 'down', 'build', 'only', 'quiet', 'dry-run'] }],
   ['status', { run: cmdStatus, flags: [] }],
   ['ps', { run: cmdStatus, flags: [] }],
+  ['start', { run: (opts) => cmdControl(opts, 'start'), flags: ['deps', 'build'] }],
   ['restart', { run: (opts) => cmdControl(opts, 'restart'), flags: ['build'] }],
   ['stop', { run: (opts) => cmdControl(opts, 'stop'), flags: [] }],
   ['logs', { run: cmdLogs, flags: ['follow', 'n'] }],

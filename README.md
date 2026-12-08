@@ -79,6 +79,7 @@ npm link            # makes the devfleet command available everywhere
 | `devfleet init` | Analyze the current folder and create `devfleet.yaml` (`--print`: print instead of writing, `--force`: overwrite, `--jar`: [jar mode](#jar-mode)) |
 | `devfleet up [name...]` | Start services or groups together with their dependencies. Starts everything when no name is given |
 | `devfleet status` | Port and health status of each service, plus the process holding the port. While `devfleet up` is running, a FLEET column shows what it knows (starting, crashed, stopped, …) |
+| `devfleet start <name...>` | Add services or groups, with their dependencies, to the running `devfleet up` from another terminal. Services that are already running are left alone (`--no-deps`: only check that dependencies are running, `--no-build` skips builds) |
 | `devfleet restart <name...>` | Restart services or groups inside the running `devfleet up`, from another terminal. Services with a `build` are rebuilt first (`--no-build` skips it) |
 | `devfleet stop <name...>` | Stop services or groups inside the running `devfleet up`; `devfleet restart` brings them back |
 | `devfleet logs <name> [-f]` | Show a service's log file |
@@ -110,12 +111,14 @@ devfleet up account-service --no-deps  # Eureka is already running in your IDE d
 `devfleet up` keeps running in its terminal. From any other terminal in the same project you can:
 
 ```bash
+devfleet start menus-service           # add a service you did not start, with any dependencies not yet running
 devfleet restart account-service       # stop it, start it again, wait until it is healthy
 devfleet restart core                  # groups work too: dependents stop first, then start in dependency order
 devfleet stop menus-service            # stop one service; the rest keep running
 devfleet down                          # stop everything, like Ctrl+C in the up terminal, then stop the infra
 ```
 
+- `start` lets you begin with `devfleet up core` and add services as you need them, without restarting the ones already running. Services it adds stop with the rest on Ctrl+C or `devfleet down`, and `restart` and `stop` then work on them too.
 - `restart` and `stop` only touch the services you name. Services that depend on them keep running, which suits Spring apps that reconnect to Eureka or a Config Server on their own.
 - `restart` also works on a service that crashed, failed to start, or was skipped, as long as its dependencies are ready.
 - Progress is shown in both terminals, and the command exits with 1 if a service does not become ready.
@@ -337,6 +340,7 @@ Rules are applied in array order, and a dependency that would create a cycle wit
 - [ ] Detect Node, Python, and Go services (`package.json`, `pyproject.toml`, `go.mod`)
 - [x] Jar mode: build once with `bootJar` and run `java -jar`, so Gradle daemons don't stay resident per service
 - [x] `devfleet restart <name>` to restart one running service from another terminal
+- [x] `devfleet start <name>` to add services to a running `devfleet up`
 - [ ] Restart a service when its files change (`--watch`)
 - [ ] Hybrid mode: run most services as Compose containers and only the ones you are editing locally
 - [ ] Verify Windows support
