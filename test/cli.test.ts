@@ -339,6 +339,44 @@ test('down: infra 설정이 없으면 exit 1', async () => {
   assert.match(result.stderr, /No infra is configured/);
 });
 
+test('start: 실행 중인 up에 서비스를 의존 서비스와 함께 추가하고, up이 없으면 up을 안내한다', async () => {
+  const [pa, pb, pc] = await Promise.all([freePort(), freePort(), freePort()]);
+  const root = project({
+    services: {
+      a: { cmd: fake(`--port=${pa}`), port: pa },
+      b: { cmd: fake(`--port=${pb}`), port: pb },
+      c: { cmd: fake(`--port=${pc}`), port: pc, depends_on: ['b'] },
+    },
+  });
+  const none = await run(['start', 'c'], root);
+  assert.equal(none.code, 1);
+  assert.match(none.stderr, /No devfleet up is running for this project\. Run devfleet up c instead\./);
+
+  const up = start(['up', 'a'], root);
+  try {
+    await up.waitFor(/Ctrl\+C stops everything/);
+    const noDeps = await run(['start', 'c', '--no-deps'], root);
+    assert.equal(noDeps.code, 1);
+    assert.match(noDeps.stderr, /not ready: c/);
+
+    const added = await run(['start', 'c'], root);
+    assert.equal(added.code, 0, added.stderr);
+    assert.match(added.stdout, /✔ b ready in/);
+    assert.match(added.stdout, /c +✔ ready +\d+/);
+    assert.equal(await isPortOpen(pc), true);
+
+    const status = await run(['status'], root);
+    assert.match(status.stdout, new RegExp(`c +${pc} +● healthy +✔ ready`));
+
+    const down = await run(['down'], root);
+    assert.equal(down.code, 0, down.stderr);
+    assert.equal(await up.exited, 0);
+  } finally {
+    up.child.kill('SIGKILL');
+  }
+  for (const port of [pa, pb, pc]) assert.equal(await isPortOpen(port), false);
+});
+
 test('다른 터미널에서 restart → stop → status → down으로 실행 중인 up을 제어한다', async () => {
   const [pa, pb] = await Promise.all([freePort(), freePort()]);
   const root = project({
