@@ -7,6 +7,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- `devfleet start <name...>` adds services or groups to the running `devfleet up` from another terminal, together with their dependencies that are not running yet, in dependency order and after their builds. Services already running are left alone, and stopped, failed, or crashed ones are started again. `--no-deps` only checks once that the dependencies are running, and `--no-build` skips the builds. `restart` and `stop` on a service outside the run now suggest `devfleet start`.
+
 - `restart: on-failure` and `max_restarts` (top level or per service): a service that exits on its own after becoming ready is started again after 1s, 2s, 4s, … (at most 30s), up to `max_restarts` times in a row (default 3). A service that stayed up for a minute gets its full budget again.
 - `devfleet stop` and `devfleet restart` cancel a pending automatic restart and take over.
 - `devfleet status` shows how many times the running `devfleet up` restarted each service.

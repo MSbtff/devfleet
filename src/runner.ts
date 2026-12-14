@@ -67,6 +67,10 @@ export interface RestartOptions {
   build?: boolean;
 }
 
+export interface StartOptions {
+  build?: boolean;
+}
+
 export interface SummaryRow {
   name: string;
   status: Status;
@@ -90,6 +94,7 @@ export interface Fleet {
   allExited: Promise<void>;
   summarize(): SummaryRow[];
   restart(names: readonly string[], options?: RestartOptions): Promise<ActionResult>;
+  start(names: readonly string[], options?: StartOptions): Promise<ActionResult>;
   stopServices(names: readonly string[]): Promise<ActionResult>;
   stop(options?: { force?: boolean }): Promise<void>;
 }
@@ -280,7 +285,7 @@ export function startFleet(config: Config, names: readonly string[] = [], opts: 
   const logger = new Logger({
     out,
     color,
-    names: [...plan.targets, ...plan.external, INFRA],
+    names: [...new Set([...plan.targets, ...plan.external, ...Object.keys(config.services)]), INFRA],
     logDir: config.logDir,
     quiet,
     only,
@@ -365,7 +370,7 @@ export function startFleet(config: Config, names: readonly string[] = [], opts: 
     return true;
   }
 
-  async function waitExternal(name: string): Promise<boolean> {
+  async function waitExternal(name: string, timeoutMs = externalTimeoutMs): Promise<boolean> {
     const svc = service(name);
     if (svc.health.type === 'none') {
       logger.warn(name, 'not started in this run and has no health check; assuming it is running');
@@ -373,7 +378,7 @@ export function startFleet(config: Config, names: readonly string[] = [], opts: 
       return true;
     }
     logger.info(name, `checking that it is already running (${describeHealth(svc.health)})`);
-    const result = await waitHealthy(svc.health, { signal: abort.signal, timeoutMs: externalTimeoutMs });
+    const result = await waitHealthy(svc.health, { signal: abort.signal, timeoutMs });
     if (result === 'healthy') {
       set(name, { status: 'external' });
       logger.ok(name, 'already running');
@@ -745,14 +750,17 @@ export function startFleet(config: Config, names: readonly string[] = [], opts: 
     resolveAllExited();
   }
 
-  function refuse(names: readonly string[]): string | null {
+  function refuse(names: readonly string[], { adopt = false } = {}): string | null {
     if (stopping) return 'devfleet is shutting down';
     if (!names.length) return 'no services given';
     const unknown = names.filter((n) => !config.services[n]);
     if (unknown.length) return `Unknown service: ${unknown.join(', ')}`;
     const outside = names.filter((n) => !plan.targets.includes(n));
-    if (outside.length) {
-      return `not started by this devfleet up: ${outside.join(', ')} (it only manages ${plan.targets.join(', ')})`;
+    if (outside.length && !adopt) {
+      return (
+        `not started by this devfleet up: ${outside.join(', ')} (it only manages ${plan.targets.join(', ')}). ` +
+        `Add it with devfleet start ${outside.join(' ')}`
+      );
     }
     if (!startupDone) return 'still starting up; try again once every service has finished starting';
     const inUse = names.filter((n) => busy.has(n));
@@ -764,8 +772,12 @@ export function startFleet(config: Config, names: readonly string[] = [], opts: 
     return plan.waves.map((wave) => wave.filter((n) => names.includes(n))).filter((wave) => wave.length);
   }
 
-  async function withBusy(names: readonly string[], action: () => Promise<ActionResult>): Promise<ActionResult> {
-    const error = refuse(names);
+  async function withBusy(
+    names: readonly string[],
+    action: () => Promise<ActionResult>,
+    { adopt = false } = {},
+  ): Promise<ActionResult> {
+    const error = refuse(names, { adopt });
     if (error) return { ok: false, error };
     for (const name of names) busy.add(name);
     try {
@@ -850,41 +862,85 @@ export function startFleet(config: Config, names: readonly string[] = [], opts: 
     }
   }
 
+  async function buildAll(names: readonly string[], { startup = false } = {}): Promise<string[]> {
+    const toBuild = wavesOf(names.filter((n) => service(n).build)).flat();
+    const results = await Promise.all(toBuild.map((name) => buildService(name, { startup })));
+    return toBuild.filter((_, i) => !results[i]);
+  }
+
+  async function startWaves(groups: readonly string[][]): Promise<string[]> {
+    const failed: string[] = [];
+    for (const wave of groups) {
+      await Promise.all(
+        wave.map(async (name) => {
+          if (await startAgain(name)) set(name, { attempts: 0 });
+          else failed.push(name);
+        }),
+      );
+    }
+    return failed;
+  }
+
+  function outcome(buildFailed: readonly string[], failed: readonly string[]): ActionResult {
+    if (stopping) return { ok: false, error: 'devfleet is shutting down' };
+    const problems = [
+      ...(buildFailed.length ? [`build failed: ${buildFailed.join(', ')}`] : []),
+      ...(failed.length ? [`not ready: ${failed.join(', ')}`] : []),
+    ];
+    return problems.length ? { ok: false, error: problems.join('; ') } : { ok: true };
+  }
+
   function restart(names: readonly string[], { build = true }: RestartOptions = {}): Promise<ActionResult> {
     const unique = [...new Set(names)];
     return withBusy(unique, async () => {
-      const buildFailed: string[] = [];
-      if (build) {
-        const toBuild = wavesOf(unique.filter((n) => service(n).build)).flat();
-        const results = await Promise.all(toBuild.map((name) => buildService(name)));
-        if (stopping) return { ok: false, error: 'devfleet is shutting down' };
-        toBuild.forEach((name, i) => {
-          if (results[i]) return;
-          buildFailed.push(name);
-          const running = state.get(name)?.child && isRunning(state.get(name)!.child!);
-          logger.warn(name, running ? 'not restarting: the build failed, so the running process is kept' : 'not restarting: the build failed');
-        });
+      const buildFailed = build ? await buildAll(unique) : [];
+      if (stopping) return outcome(buildFailed, []);
+      for (const name of buildFailed) {
+        const running = state.get(name)?.child && isRunning(state.get(name)!.child!);
+        logger.warn(name, running ? 'not restarting: the build failed, so the running process is kept' : 'not restarting: the build failed');
       }
       const groups = wavesOf(unique.filter((n) => !buildFailed.includes(n)));
       for (const wave of [...groups].reverse()) {
         await Promise.all(wave.map((name) => stopOne(name, false)));
       }
-      const failed: string[] = [];
-      for (const wave of groups) {
-        await Promise.all(
-          wave.map(async (name) => {
-            if (await startAgain(name)) set(name, { attempts: 0 });
-            else failed.push(name);
-          }),
-        );
-      }
-      if (stopping) return { ok: false, error: 'devfleet is shutting down' };
-      const problems = [
-        ...(buildFailed.length ? [`build failed: ${buildFailed.join(', ')}`] : []),
-        ...(failed.length ? [`not ready: ${failed.join(', ')}`] : []),
-      ];
-      return problems.length ? { ok: false, error: problems.join('; ') } : { ok: true };
+      return outcome(buildFailed, await startWaves(groups));
     });
+  }
+
+  function isUp(name: string): boolean {
+    const status = state.get(name)?.status;
+    return status === 'ready' || status === 'external';
+  }
+
+  function adopt(names: readonly string[]): void {
+    const added = names.filter((n) => !plan.targets.includes(n));
+    if (!added.length) return;
+    const all = new Set([...plan.targets, ...added]);
+    plan.targets = Object.keys(config.services).filter((n) => all.has(n));
+    plan.waves = waves(config.services, plan.targets);
+    plan.external = [...new Set(plan.targets.flatMap((n) => service(n).dependsOn))].filter((d) => !all.has(d));
+  }
+
+  function start(names: readonly string[], { build = true }: StartOptions = {}): Promise<ActionResult> {
+    const unique = [...new Set(names)];
+    return withBusy(
+      unique,
+      async () => {
+        adopt(unique);
+        for (const name of unique.filter(isUp)) logger.info(name, 'already running');
+        const toStart = unique.filter((n) => !isUp(n));
+        for (const name of toStart) set(name, { status: 'waiting' });
+        const outside = [...new Set(toStart.flatMap((n) => service(n).dependsOn))].filter(
+          (dep) => !plan.targets.includes(dep) && !isUp(dep),
+        );
+        await Promise.all(outside.map((dep) => waitExternal(dep, 0)));
+        const buildFailed = build ? await buildAll(toStart, { startup: true }) : [];
+        if (stopping) return outcome(buildFailed, []);
+        for (const name of buildFailed) set(name, { status: 'failed' });
+        return outcome(buildFailed, await startWaves(wavesOf(toStart.filter((n) => !buildFailed.includes(n)))));
+      },
+      { adopt: true },
+    );
   }
 
   function summarize(): SummaryRow[] {
@@ -916,7 +972,7 @@ export function startFleet(config: Config, names: readonly string[] = [], opts: 
     return summarize();
   })();
 
-  return { plan, state, logger, ready, allExited, summarize, restart, stopServices, stop };
+  return { plan, state, logger, ready, allExited, summarize, restart, start, stopServices, stop };
 }
 
 const STATUS_LABEL: Record<Status, string> = {

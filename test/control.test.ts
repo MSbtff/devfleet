@@ -136,6 +136,84 @@ test('restart가 거절되는 경우: 모르는 서비스, 이번 실행 밖의 
   }
 });
 
+test('start: 이번 실행 밖의 서비스를 의존성 순서대로 추가로 띄우고, 종료할 때 함께 멈춘다', async () => {
+  const [pa, pb, pc] = await Promise.all([freePort(), freePort(), freePort()]);
+  const { config, out, output } = setup({
+    services: {
+      a: { cmd: fake(`--port=${pa}`), port: pa },
+      b: { cmd: fake(`--port=${pb}`), port: pb, depends_on: ['a'] },
+      c: { cmd: fake(`--port=${pc}`), port: pc, depends_on: ['b'] },
+    },
+  });
+  const fleet = startFleet(config, ['a'], { out, color: false });
+  try {
+    await fleet.ready;
+    const pid = fleet.summarize()[0]?.pid;
+    const mark = output().length;
+    assert.deepEqual(await fleet.start(['a', 'b', 'c']), { ok: true });
+    const log = output().slice(mark);
+    assert.match(log, /│ a already running/);
+    assert.ok(log.indexOf('b ready in') < log.indexOf('c starting'), 'b가 준비된 뒤에 c를 띄워야 한다');
+    assert.deepEqual(
+      fleet.summarize().map((r) => [r.name, r.status]),
+      [['a', 'ready'], ['b', 'ready'], ['c', 'ready']],
+    );
+    assert.equal(fleet.summarize()[0]?.pid, pid, '이미 떠 있던 a는 다시 띄우지 않는다');
+    assert.deepEqual(await fleet.restart(['c']), { ok: true }, '추가한 서비스는 restart로도 다룰 수 있다');
+  } finally {
+    await fleet.stop();
+  }
+  for (const port of [pa, pb, pc]) assert.equal(await isPortOpen(port), false);
+});
+
+test('start: 멈춘 서비스는 다시 띄우고, 빌드가 실패하면 띄우지 않는다', async () => {
+  const [pa, pb] = await Promise.all([freePort(), freePort()]);
+  const { config, out } = setup({
+    services: {
+      a: { cmd: fake(`--port=${pa}`), port: pa },
+      b: { build: 'exit 3', cmd: fake(`--port=${pb}`), port: pb },
+    },
+  });
+  const fleet = startFleet(config, ['a'], { out, color: false, quiet: true });
+  try {
+    await fleet.ready;
+    await fleet.stopServices(['a']);
+    assert.deepEqual(await fleet.start(['a']), { ok: true });
+    assert.equal(fleet.summarize()[0]?.status, 'ready');
+
+    assert.deepEqual(await fleet.start(['b']), { ok: false, error: 'build failed: b' });
+    assert.equal(fleet.summarize().find((r) => r.name === 'b')?.status, 'failed');
+    assert.equal(await isPortOpen(pb), false);
+    assert.deepEqual(await fleet.start(['b'], { build: false }), { ok: true });
+  } finally {
+    await fleet.stop();
+  }
+});
+
+test('start: 이번 실행 밖의 의존 서비스가 떠 있지 않으면 띄우지 않고, restart는 start를 안내한다', async () => {
+  const [pa, pb] = await Promise.all([freePort(), freePort()]);
+  const { config, out, output } = setup({
+    services: {
+      a: { cmd: fake(`--port=${pa}`), port: pa },
+      b: { cmd: fake(`--port=${pb}`), port: pb, depends_on: ['a'] },
+      other: { cmd: fake('--port=0'), health: 'none' },
+    },
+  });
+  const fleet = startFleet(config, ['other'], { out, color: false });
+  try {
+    await fleet.ready;
+    assert.match((await fleet.restart(['b'])).error ?? '', /not started by this devfleet up: b .*Add it with devfleet start b/);
+    assert.match((await fleet.start(['ghost'])).error ?? '', /Unknown service: ghost/);
+
+    assert.deepEqual(await fleet.start(['b']), { ok: false, error: 'not ready: b' });
+    assert.match(output(), /│ ✖ a is not running/);
+    assert.equal(fleet.summarize().find((r) => r.name === 'b')?.status, 'skipped');
+    assert.equal(await isPortOpen(pb), false);
+  } finally {
+    await fleet.stop();
+  }
+});
+
 test('제어 소켓: 요청과 진행 로그, 결과를 주고받고 닫으면 소켓 파일을 지운다', async () => {
   const root = tempDir();
   const socketPath = controlPath({ root, file: `${root}/devfleet.yaml` });
