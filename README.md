@@ -315,6 +315,8 @@ The diagrams follow the [C4 model](https://c4model.com/), zooming in one level a
 
 ![C4 level 3: components of devfleet up](docs/architecture/c4-3-component.svg)
 
+`Fleet` (`src/runner.ts`) plans the run and handles shutdown and the `start`, `restart`, and `stop` requests. It hands the rest to smaller modules: `builds.ts` runs build commands and stops the Gradle daemons they used, `services.ts` starts, checks, and stops one service process, `auto-restart.ts` schedules automatic restarts, and `infra.ts` brings up the Compose containers.
+
 **`devfleet restart` sequence.** Services stop in reverse wave order (dependents first) and start again in wave order, each one only once its dependencies are ready. The client receives progress lines while this runs, then a single result line.
 
 ![Sequence diagram of devfleet restart](docs/architecture/restart-sequence.svg)

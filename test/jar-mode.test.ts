@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { normalizeConfig } from '../src/config.ts';
-import { findJar, openJ9Options, startFleet } from '../src/runner.ts';
+import { startFleet } from '../src/runner.ts';
+import { findJar, openJ9Options } from '../src/java.ts';
 import { parseElapsed, stopDaemons, withDaemonRegistry } from '../src/gradle.ts';
 import { spawn } from 'node:child_process';
 import { isPortOpen } from '../src/ports.ts';
@@ -425,7 +426,7 @@ test('stopDaemons: 로그보다 늦게 시작한 프로세스는 PID가 재사�
 });
 
 test('heapWarning: 힙 제한 없는 jar 서비스가 메모리에 비해 많으면 경고한다', async () => {
-  const { heapWarning } = await import('../src/runner.ts');
+  const { heapWarning } = await import('../src/java.ts');
   const jar = (javaOpts = '', env: Record<string, string> = {}) => ({ jar: 'build/libs/*.jar', javaOpts, env });
   const GB = 1024 ** 3;
   const nine = Array.from({ length: 9 }, () => jar('-XX:TieredStopAtLevel=1'));
