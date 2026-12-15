@@ -247,6 +247,40 @@ test('--watch: 함께 재시작하던 서비스 중 하나만 또 바뀌어도 �
   }
 });
 
+test('--watch: 서비스를 차례로 확인하는 사이에 공용 파일이 바뀌어도 함께 재시작한다', { skip }, async () => {
+  const [pa, pb] = await Promise.all([freePort(), freePort()]);
+  const health = { tcp: true, interval: 0.1 };
+  const { config, out, output, root } = setup({
+    services: {
+      a: { cmd: fake(`--port=${pa}`), port: pa, health, watch: 'common' },
+      b: { cmd: fake(`--port=${pb}`), port: pb, health, watch: 'common' },
+    },
+  });
+  write(root, 'common/x.js');
+  const watch = config.services.b!.watch!;
+  const { paths } = watch;
+  let armed = false;
+  Object.defineProperty(watch, 'paths', {
+    get() {
+      if (armed) write(root, 'common/x.js', 'changed');
+      armed = false;
+      return paths;
+    },
+  });
+  const fleet = startFleet(config, [], { out, color: false, watch: true, watchIntervalMs: 50 });
+  try {
+    await fleet.ready;
+    const before = row(fleet, 'a')?.pid;
+    const mark = output().length;
+    armed = true;
+    await restarted(fleet, 'a', before);
+    const log = output().slice(mark);
+    assert.ok(log.indexOf('a common/x.js changed') < log.indexOf('b stopping'), log);
+  } finally {
+    await fleet.stop();
+  }
+});
+
 test('--watch: 헬스 체크 중에 깨진 코드를 저장하면, 남겨 둔 프로세스가 준비되는지 계속 확인한다', { skip }, async () => {
   const port = await freePort();
   const { config, out, output, root } = setup({

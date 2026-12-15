@@ -6,6 +6,7 @@ import type { ActionResult, FleetContext } from './fleet-types.ts';
 const IGNORED = new Set(['node_modules', 'generated', '__pycache__']);
 const IGNORED_OUTSIDE_SRC = new Set(['build', 'target', 'out', 'dist', 'bin', 'logs']);
 const MAX_CPU_SHARE = 0.02;
+const MAX_HELD_POLLS = 5;
 
 export type Snapshot = Map<string, string>;
 
@@ -60,6 +61,7 @@ export interface WatcherOptions {
 export function createWatcher(ctx: FleetContext, { intervalMs, watched, isReady, restart }: WatcherOptions): { run(): Promise<void> } {
   const seen = new Map<string, { built: Snapshot; last: Snapshot }>();
   const queue = new Map<string, string[]>();
+  let held = 0;
   let active: { names: readonly string[]; cancel: AbortController } | null = null;
 
   function register(name: string, files: Snapshot): void {
@@ -70,18 +72,22 @@ export function createWatcher(ctx: FleetContext, { intervalMs, watched, isReady,
     if (!files.size && !missing.length) ctx.logger.warn(name, 'nothing to watch; set watch to the folders with its source');
   }
 
-  function check(name: string): void {
+  function check(name: string): boolean {
     const files = takeSnapshot(ctx.service(name).watch!.paths, ctx.config.root);
     const entry = seen.get(name);
-    if (!entry) return register(name, files);
+    if (!entry) {
+      register(name, files);
+      return true;
+    }
     const settled = !changedFiles(entry.last, files).length;
     entry.last = files;
-    if (!settled) return;
+    if (!settled) return false;
     const changed = changedFiles(entry.built, files);
-    if (!changed.length) return;
+    if (!changed.length) return true;
     entry.built = files;
     queue.set(name, [...new Set([...(queue.get(name) ?? []), ...changed])]);
     if (active?.names.includes(name)) active.cancel.abort();
+    return true;
   }
 
   function describe(name: string, files: readonly string[]): string {
@@ -90,8 +96,13 @@ export function createWatcher(ctx: FleetContext, { intervalMs, watched, isReady,
     return `${first}${more} changed; ${ctx.service(name).build ? 'rebuilding' : 'restarting'}`;
   }
 
-  function dispatch(): void {
+  function dispatch(settled: boolean): void {
     if (active || !queue.size || !isReady()) return;
+    if (!settled && held < MAX_HELD_POLLS) {
+      held += 1;
+      return;
+    }
+    held = 0;
     const batch = new Map(queue);
     queue.clear();
     for (const name of batch.keys()) {
@@ -116,14 +127,15 @@ export function createWatcher(ctx: FleetContext, { intervalMs, watched, isReady,
   async function run(): Promise<void> {
     while (!ctx.stopping) {
       let spent = 0;
+      let settled = true;
       for (const name of watched()) {
         const startedAt = performance.now();
-        check(name);
+        settled = check(name) && settled;
         spent += performance.now() - startedAt;
         await new Promise((resolve) => setImmediate(resolve));
         if (ctx.stopping) return;
       }
-      dispatch();
+      dispatch(settled);
       await sleep(Math.max(intervalMs, spent / MAX_CPU_SHARE), ctx.abort.signal);
     }
   }
