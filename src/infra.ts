@@ -1,5 +1,10 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { sleep } from './health.ts';
+import { waitForExit } from './process.ts';
 import { isRecord, type Infra } from './types.ts';
+import type { FleetContext } from './fleet-types.ts';
+
+export const INFRA = 'infra';
 
 export interface ContainerState {
   service: string;
@@ -71,4 +76,61 @@ export function readInfraState(infra: Infra, cwd: string): Promise<ContainerStat
       },
     );
   });
+}
+
+export interface InfraHooks {
+  onChild(child: ChildProcess | null): void;
+  onStarted(): void;
+}
+
+export async function startInfra(ctx: FleetContext, hooks: InfraHooks): Promise<boolean> {
+  const infraConfig = ctx.config.infra;
+  if (!infraConfig?.services.length) return true;
+  ctx.logger.info(INFRA, `docker compose up: ${infraConfig.services.join(', ')}`);
+  const child = spawn('docker', composeArgs(infraConfig, 'up', ['-d']), {
+    cwd: ctx.config.root,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  hooks.onChild(child);
+  ctx.logger.attach(INFRA, child.stdout);
+  ctx.logger.attach(INFRA, child.stderr);
+  const code = await waitForExit(child);
+  hooks.onChild(null);
+  if (ctx.stopping) return false;
+  if (code !== 0) {
+    ctx.logger.error(INFRA, 'docker compose up failed. Check that Docker is running and the compose file is valid.');
+    ctx.logger.dumpTail(INFRA);
+    return false;
+  }
+  hooks.onStarted();
+
+  const startedAt = Date.now();
+  const deadline = startedAt + infraConfig.timeout * 1000;
+  let lastWaiting = '';
+  for (;;) {
+    if (ctx.stopping) return false;
+    let verdict: InfraVerdict;
+    try {
+      verdict = evaluateInfra(await readInfraState(infraConfig, ctx.config.root), infraConfig.services);
+    } catch (err) {
+      ctx.logger.error(INFRA, `could not read container state: ${(err as Error).message}`);
+      return false;
+    }
+    if (verdict.failures.length) {
+      ctx.logger.error(INFRA, `not ready: ${verdict.failures.join(', ')}`);
+      ctx.logger.system(`  To investigate: docker compose logs ${verdict.failures.map((f) => f.split(':')[0]).join(' ')}`);
+      return false;
+    }
+    if (verdict.ready) break;
+    const waiting = verdict.waiting.join(', ');
+    if (waiting !== lastWaiting) ctx.logger.info(INFRA, `waiting for: ${waiting}`);
+    lastWaiting = waiting;
+    if (Date.now() >= deadline) {
+      ctx.logger.error(INFRA, `not ready after ${infraConfig.timeout}s: ${waiting}`);
+      return false;
+    }
+    await sleep(1000, ctx.abort.signal);
+  }
+  ctx.logger.ok(INFRA, `ready in ${((Date.now() - startedAt) / 1000).toFixed(1)}s`);
+  return true;
 }

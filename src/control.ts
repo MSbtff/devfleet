@@ -5,7 +5,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import readline from 'node:readline';
 import type { Config } from './types.ts';
-import type { SummaryRow } from './runner.ts';
+import type { SummaryRow } from './fleet-types.ts';
 
 export type ControlRequest =
   | { cmd: 'status' }
