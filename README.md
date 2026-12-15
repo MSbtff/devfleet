@@ -51,6 +51,7 @@ devfleet              │ gateway-server     ✔ ready  7070  5.1s   15296
 - **Infra readiness that understands init containers**: Compose services count as ready when they are running and healthy, or when a one-shot init container exits with code 0.
 - **Failure propagation**: when a service dies during startup, devfleet shows its last log lines and skips every service that depends on it.
 - **Automatic restarts**: with `restart: on-failure`, a service that crashes while you work (a dropped DB connection, an out-of-memory error) comes back on its own instead of staying down until you notice. devfleet waits a little longer after each crash in a row and gives up when restarting does not help.
+- **Watch mode**: `devfleet up --watch` rebuilds and restarts a service when its source files change, and keeps the old process running when the build fails.
 - **Port conflict reporting**: tells you which PID holds a port. A healthy service that is already running (for example, one you are debugging in your IDE) is reused as-is.
 - **Clean shutdown**: one Ctrl+C stops everything in reverse order (Gateway → business services → Eureka). Processes outside the process group, such as JVMs forked by the Gradle daemon, are found by port and stopped too.
 - **Unified logs**: every line is prefixed with a colored service name, and each service also gets `.devfleet/logs/<service>.log`.
@@ -93,6 +94,7 @@ Options for `up`
 | `--no-infra` | Leave Docker Compose infrastructure alone |
 | `--down` | Stop the infra containers on exit as well |
 | `--no-build` | Skip the services' `build` commands and run what was built last time |
+| `-w`, `--watch` | Rebuild and restart a service when its source files change ([watch mode](#watch-mode)) |
 | `--only a,b` | Show only these services' logs on screen (all logs are still written to files) |
 | `-q`, `--quiet` | Show only status messages on screen |
 | `--dry-run` | Print the start plan without running anything |
@@ -211,6 +213,33 @@ How it works:
 - Failures during the first start (exiting before becoming ready, or a health check timeout) are not retried: they usually mean a configuration problem.
 - `devfleet stop` or `devfleet restart` from another terminal cancels a pending automatic restart and takes over, so you can stop a service that keeps crashing. `devfleet status` shows how many times each service was restarted.
 
+### Watch mode
+
+`devfleet up --watch` restarts a service when its files change. Services with a `build` (jar mode) are rebuilt first and watched by default. Others are watched only if you ask for it, because tools such as Vite reload on their own:
+
+```yaml
+services:
+  account-service:
+    dir: AccountService
+    build: ./gradlew bootJar
+    jar: build/libs/*.jar
+    watch: [src, build.gradle, ../common/src]   # optional, relative to dir; replaces the default paths
+  worker:
+    cmd: node worker.js
+    watch: lib               # no build, so a change only restarts it
+  batch:
+    build: ./gradlew bootJar
+    jar: build/libs/*.jar
+    watch: false             # never restart this one
+```
+
+- The default paths, also used by `watch: true`, are `src`, `pom.xml`, and the Gradle files (`build.gradle`, `settings.gradle`, their `.kts` versions, and `gradle.properties`) in the service's `dir`. List shared modules yourself, as above.
+- devfleet compares modification times about twice a second instead of relying on file events, so it also works on mounted folders. With many files it checks less often to keep CPU use low.
+- A change is picked up once the files have stopped changing, so saving several files starts one build. A change made during a build or while the service is starting begins another round instead of waiting for the health check to time out.
+- If the build fails, the running process stays up until the next change. If it was the first build that failed, `devfleet up` stays open, and fixing the code also starts the services that were skipped because of it.
+- Services that depend on the restarted one keep running, as with `devfleet restart`. A service you stopped with `devfleet stop` stays stopped.
+- Hidden files, `*.log`, `node_modules`, and folders named `generated` are ignored, and so are `build`, `target`, `out`, `dist`, `bin`, and `logs` outside `src`. If your build writes anywhere else in a watched folder, narrow `watch` or the service keeps restarting.
+
 ### Jar mode
 
 `bootRun` keeps a Gradle daemon busy for as long as the app runs, so nine services mean nine daemons on top of nine apps (see the notes below).
@@ -315,7 +344,7 @@ The diagrams follow the [C4 model](https://c4model.com/), zooming in one level a
 
 ![C4 level 3: components of devfleet up](docs/architecture/c4-3-component.svg)
 
-`Fleet` (`src/runner.ts`) plans the run and handles shutdown and the `start`, `restart`, and `stop` requests. It hands the rest to smaller modules: `builds.ts` runs build commands and stops the Gradle daemons they used, `services.ts` starts, checks, and stops one service process, `auto-restart.ts` schedules automatic restarts, and `infra.ts` brings up the Compose containers.
+`Fleet` (`src/runner.ts`) plans the run and handles shutdown and the `start`, `restart`, and `stop` requests. It hands the rest to smaller modules: `builds.ts` runs build commands and stops the Gradle daemons they used, `services.ts` starts, checks, and stops one service process, `auto-restart.ts` schedules automatic restarts, `watch.ts` looks for changed files, and `infra.ts` brings up the Compose containers.
 
 **`devfleet restart` sequence.** Services stop in reverse wave order (dependents first) and start again in wave order, each one only once its dependencies are ready. The client receives progress lines while this runs, then a single result line.
 
@@ -343,7 +372,7 @@ Rules are applied in array order, and a dependency that would create a cycle wit
 - [x] Jar mode: build once with `bootJar` and run `java -jar`, so Gradle daemons don't stay resident per service
 - [x] `devfleet restart <name>` to restart one running service from another terminal
 - [x] `devfleet start <name>` to add services to a running `devfleet up`
-- [ ] Restart a service when its files change (`--watch`)
+- [x] Restart a service when its files change (`--watch`)
 - [ ] Hybrid mode: run most services as Compose containers and only the ones you are editing locally
 - [ ] Verify Windows support
 

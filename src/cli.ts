@@ -38,6 +38,7 @@ Options for up
   --no-infra       leave Docker Compose infrastructure alone
   --down           also stop the infra containers on exit
   --no-build       skip the services' build commands and run what was built last time
+  -w, --watch      rebuild and restart a service when its source files change
   --only a,b       show only these services' logs on screen (files get everything)
   -q, --quiet      show only status messages on screen
   --dry-run        print the start plan without running anything
@@ -102,6 +103,10 @@ function printPlan(config: Config, plan: Plan, opts: Args): void {
       if (svc.build && opts.build !== false) console.log(`    build: ${svc.build.cmd}  @ ${rel(svc.build.dir)}`);
       console.log(`    ${describeCommand(svc)}  @ ${rel(svc.dir)}`);
       console.log(`    ready when: ${describeHealth(svc.health)}`);
+      if (opts.watch && svc.watch) {
+        const paths = svc.watch.explicit ? svc.watch.paths : svc.watch.paths.filter((p) => fs.existsSync(p));
+        console.log(`    watch: ${paths.map(rel).join(', ') || 'nothing found; set watch to the folders with its source'}`);
+      }
     }
   });
 }
@@ -116,6 +121,7 @@ async function cmdUp(opts: Args): Promise<void> {
     quiet: Boolean(opts.quiet),
     only: only ? only.split(',').map((s) => s.trim()).filter(Boolean) : null,
     build: opts.build !== false,
+    watch: Boolean(opts.watch),
   };
   if (opts['dry-run']) {
     try {
@@ -191,11 +197,14 @@ async function cmdUp(opts: Args): Promise<void> {
   const running = rows.filter((r) => r.pid || r.status === 'restarting');
   const failed = rows.filter((r) => r.status === 'failed' || r.status === 'skipped' || r.status === 'crashed');
   logger.system('');
-  if (!running.length) {
+  const watching = fleet.watching();
+  if (!running.length && !watching.length) {
     logger.system(failed.length ? 'No services are running; exiting.' : 'No new services were started.');
     return shutdown(failed.length ? 1 : 0);
   }
   logger.system(`Logs: ${path.relative(process.cwd(), config.logDir) || '.'}/<service>.log · Ctrl+C stops everything`);
+  if (watching.length) logger.system(`Watching for changes: ${watching.join(', ')}`);
+  else if (opts.watch) logger.system('--watch: nothing to watch. Services with a build are watched by default; add watch: true to others.');
 
   await fleet.allExited;
   if (signals || remoteShutdown) return;
@@ -286,7 +295,7 @@ async function cmdDown(opts: Args): Promise<void> {
 
 const COMMANDS = new Map<string, { run: (opts: Args) => void | Promise<void>; flags: readonly string[] }>([
   ['init', { run: cmdInit, flags: ['jar', 'print', 'force'] }],
-  ['up', { run: cmdUp, flags: ['deps', 'infra', 'down', 'build', 'only', 'quiet', 'dry-run'] }],
+  ['up', { run: cmdUp, flags: ['deps', 'infra', 'down', 'build', 'only', 'quiet', 'dry-run', 'watch'] }],
   ['status', { run: cmdStatus, flags: [] }],
   ['ps', { run: cmdStatus, flags: [] }],
   ['start', { run: (opts) => cmdControl(opts, 'start'), flags: ['deps', 'build'] }],

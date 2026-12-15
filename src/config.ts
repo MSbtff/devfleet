@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import YAML from 'yaml';
 import { findCycle } from './graph.ts';
-import { isRecord, type Build, type Config, type GradleDaemonPolicy, type Health, type Infra, type RestartPolicy, type Service } from './types.ts';
+import { isRecord, type Build, type Config, type GradleDaemonPolicy, type Health, type Infra, type RestartPolicy, type Service, type Watch } from './types.ts';
 
 export const CONFIG_NAMES = ['devfleet.yaml', 'devfleet.yml'] as const;
 const DEFAULT_HEALTH_TIMEOUT = 180;
@@ -11,10 +11,11 @@ const DEFAULT_STOP_TIMEOUT = 15;
 const SERVICE_NAME = /^[\p{L}\p{N}_][\p{L}\p{M}\p{N}._@+-]{0,127}$/u;
 const MAX_SECONDS = 2_147_483;
 const TOP_KEYS = ['env_file', 'env', 'restart', 'max_restarts', 'java_opts', 'services', 'groups', 'infra', 'log_dir', 'build_concurrency', 'gradle_daemon'];
-const SERVICE_KEYS = ['dir', 'cmd', 'build', 'jar', 'java_opts', 'env', 'env_file', 'depends_on', 'port', 'health', 'stop_timeout', 'restart', 'max_restarts'];
+const SERVICE_KEYS = ['dir', 'cmd', 'build', 'jar', 'java_opts', 'env', 'env_file', 'depends_on', 'port', 'health', 'stop_timeout', 'restart', 'max_restarts', 'watch'];
 const HEALTH_KEYS = ['http', 'tcp', 'timeout', 'interval'];
 const INFRA_KEYS = ['compose_file', 'compose_files', 'services', 'stop_on_exit', 'timeout'];
 const BUILD_KEYS = ['cmd', 'dir'];
+const DEFAULT_WATCH = ['src', 'build.gradle', 'build.gradle.kts', 'settings.gradle', 'settings.gradle.kts', 'gradle.properties', 'pom.xml'];
 const ALIASES: Record<string, string> = { command: 'cmd', environment: 'env', working_dir: 'dir', healthcheck: 'health' };
 
 export function findConfig(start: string = process.cwd()): string | null {
@@ -103,11 +104,12 @@ export function normalizeConfig(raw: unknown, root: string): Config {
       const port = rawPort != null && Number.isInteger(rawPort) && rawPort > 0 && rawPort < 65536 ? rawPort : null;
       if (rawPort != null && port == null) errors.push(`${name}: port must be an integer between 1 and 65535.`);
       const envFile = text(s.env_file, `${name}: env_file`, 'a file path', errors);
+      const build = normalizeBuild(s.build, dir, root, name, errors);
       services[name] = {
         name,
         dir,
         cmd: cmd ?? '',
-        build: normalizeBuild(s.build, dir, root, name, errors),
+        build,
         jar,
         javaOpts: [defaults.javaOpts, normalizeJavaOpts(s.java_opts, `${name}: java_opts`, errors)].filter(Boolean).join(' '),
         env: normalizeEnv(s.env, `${name}: env`, errors),
@@ -118,6 +120,7 @@ export function normalizeConfig(raw: unknown, root: string): Config {
         stopTimeout: normalizeSeconds(s.stop_timeout, `${name}: stop_timeout`, DEFAULT_STOP_TIMEOUT, errors, { zero: true }),
         restart: normalizeRestart(s.restart, `${name}: restart`, defaults.restart, errors),
         maxRestarts: normalizeCount(s.max_restarts, `${name}: max_restarts`, defaults.maxRestarts, errors),
+        watch: normalizeWatch(s.watch, dir, name, build != null, errors),
       };
     }
   }
@@ -220,6 +223,17 @@ function normalizeBuild(value: unknown, dir: string, root: string, name: string,
     return { cmd: value.cmd, dir: buildDir == null ? dir : path.resolve(root, buildDir) };
   }
   errors.push(`${name}: build must be a shell command or { cmd, dir }.`);
+  return null;
+}
+
+function normalizeWatch(value: unknown, dir: string, name: string, hasBuild: boolean, errors: string[]): Watch | null {
+  if (value === false || (value == null && !hasBuild)) return null;
+  if (value == null || value === true) return { paths: DEFAULT_WATCH.map((p) => path.resolve(dir, p)), explicit: false };
+  const list = Array.isArray(value) ? value : [value];
+  if (list.length && list.every((p) => typeof p === 'string' && p.trim())) {
+    return { paths: list.map((p: string) => path.resolve(dir, p)), explicit: true };
+  }
+  errors.push(`${name}: watch must be true, false, or a list of paths, e.g. [src, ../common/src].`);
   return null;
 }
 

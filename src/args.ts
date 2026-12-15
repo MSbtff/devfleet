@@ -4,7 +4,7 @@ export interface Args {
 }
 
 const VALUE_FLAGS = new Set(['config', 'only', 'n']);
-const ALIASES: Record<string, string> = { c: 'config', q: 'quiet', f: 'follow', h: 'help', v: 'version' };
+const ALIASES: Record<string, string> = { c: 'config', q: 'quiet', f: 'follow', h: 'help', v: 'version', w: 'watch' };
 
 export function parseArgs(argv: readonly string[]): Args {
   const opts: Args = { _: [] };
