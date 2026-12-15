@@ -377,6 +377,36 @@ test('start: 실행 중인 up에 서비스를 의존 서비스와 함께 추가�
   for (const port of [pa, pb, pc]) assert.equal(await isPortOpen(port), false);
 });
 
+test('up -w: 감시 대상을 보여주고, 파일이 바뀌면 재시작하며, 감시할 것이 없으면 알려 준다', async () => {
+  const port = await freePort();
+  const root = project({ services: { a: { cmd: fake(`--port=${port}`), port, watch: 'src' }, b: { cmd: 'x', health: 'none' } } });
+  fs.mkdirSync(path.join(root, 'src'));
+  fs.writeFileSync(path.join(root, 'src', 'app.js'), 'one');
+  const plan = await run(['up', 'a', '--watch', '--dry-run'], root);
+  assert.match(plan.stdout, /watch: src\n/);
+
+  const up = start(['up', 'a', '-w'], root);
+  try {
+    await up.waitFor(/Watching for changes: a\n/);
+    fs.writeFileSync(path.join(root, 'src', 'app.js'), 'changed');
+    await up.waitFor(/changed; restarting[\s\S]*✔ a ready in/);
+    up.child.kill('SIGINT');
+    assert.equal(await up.exited, 130);
+  } finally {
+    up.child.kill('SIGKILL');
+  }
+  assert.equal(await isPortOpen(port), false);
+
+  const none = start(['up', 'b', '-w'], project({ services: { b: { cmd: fake('--port=0'), health: 'none' } } }));
+  try {
+    await none.waitFor(/--watch: nothing to watch/);
+    none.child.kill('SIGINT');
+    await none.exited;
+  } finally {
+    none.child.kill('SIGKILL');
+  }
+});
+
 test('다른 터미널에서 restart → stop → status → down으로 실행 중인 up을 제어한다', async () => {
   const [pa, pb] = await Promise.all([freePort(), freePort()]);
   const root = project({

@@ -7,6 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- `devfleet up --watch` (`-w`) rebuilds and restarts a service when its source files change. Services with a `build` are watched by default; `watch` (`true`, `false`, or a list of paths) changes the paths or turns it on for other services. The running process is kept when the build fails, and a new change replaces a restart that is still waiting for its health check.
 - `devfleet start <name...>` adds services or groups to the running `devfleet up` from another terminal, together with their dependencies that are not running yet, in dependency order and after their builds. Services already running are left alone, and stopped, failed, or crashed ones are started again. `--no-deps` only checks once that the dependencies are running, and `--no-build` skips the builds. `restart` and `stop` on a service outside the run now suggest `devfleet start`.
 
 - `restart: on-failure` and `max_restarts` (top level or per service): a service that exits on its own after becoming ready is started again after 1s, 2s, 4s, … (at most 30s), up to `max_restarts` times in a row (default 3). A service that stayed up for a minute gets its full budget again.

@@ -8,6 +8,11 @@ export interface Build {
   dir: string;
 }
 
+export interface Watch {
+  paths: string[];
+  explicit: boolean;
+}
+
 export interface Service {
   name: string;
   dir: string;
@@ -23,6 +28,7 @@ export interface Service {
   stopTimeout: number;
   restart: RestartPolicy;
   maxRestarts: number;
+  watch: Watch | null;
 }
 
 export type GradleDaemonPolicy = 'stop' | 'keep';

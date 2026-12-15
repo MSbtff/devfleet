@@ -16,6 +16,7 @@ export interface LauncherOptions {
 
 export interface Launcher {
   launch(name: string, signal?: AbortSignal): Promise<boolean>;
+  awaitReady(name: string, signal?: AbortSignal): Promise<boolean>;
   stopOne(name: string, force: boolean): Promise<void>;
   waitExternal(name: string, timeoutMs?: number): Promise<boolean>;
 }
@@ -142,6 +143,13 @@ export function createLauncher(ctx: FleetContext, { externalTimeoutMs, onCrash, 
       onExit();
     });
 
+    return awaitReady(name, signal);
+  }
+
+  async function awaitReady(name: string, signal: AbortSignal = ctx.abort.signal): Promise<boolean> {
+    const svc = ctx.service(name);
+    const { child, exited, startedAt } = ctx.state.get(name) ?? {};
+    if (!child || !exited || !startedAt) return false;
     const result = await waitHealthy(svc.health, { signal, alive: () => isRunning(child) });
     const seconds = ((Date.now() - startedAt) / 1000).toFixed(1);
     if (result === 'healthy') {
@@ -197,5 +205,5 @@ export function createLauncher(ctx: FleetContext, { externalTimeoutMs, onCrash, 
     ctx.set(name, { status: 'stopped', child: undefined, pid: undefined, exited: undefined });
   }
 
-  return { launch, stopOne, waitExternal };
+  return { launch, awaitReady, stopOne, waitExternal };
 }

@@ -49,10 +49,13 @@ export interface UpOptions {
   externalTimeoutMs?: number;
   restartDelayMs?: number;
   build?: boolean;
+  watch?: boolean;
+  watchIntervalMs?: number;
 }
 
 export interface RestartOptions {
   build?: boolean;
+  signal?: AbortSignal;
 }
 
 export interface StartOptions {
@@ -81,6 +84,7 @@ export interface Fleet {
   ready: Promise<SummaryRow[]>;
   allExited: Promise<void>;
   summarize(): SummaryRow[];
+  watching(): string[];
   restart(names: readonly string[], options?: RestartOptions): Promise<ActionResult>;
   start(names: readonly string[], options?: StartOptions): Promise<ActionResult>;
   stopServices(names: readonly string[]): Promise<ActionResult>;
