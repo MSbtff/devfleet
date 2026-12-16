@@ -4,14 +4,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import YAML from 'yaml';
-import { detectProject, kebab, renderConfig, resolvePlaceholders, scalar } from '../src/init.ts';
+import { detectProject, kebab, renderConfig, scalar } from '../src/init.ts';
 import { normalizeConfig } from '../src/config.ts';
-
-function write(root: string, rel: string, text: string): void {
-  const file = path.join(root, rel);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, text);
-}
+import { resolvePlaceholders } from '../src/spring.ts';
+import { write } from './helpers.ts';
 
 const BOOT = "plugins { id 'org.springframework.boot' version '3.5.0' }\n";
 const ACTUATOR = "implementation 'org.springframework.boot:spring-boot-starter-actuator'\n";
