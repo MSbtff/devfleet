@@ -338,8 +338,13 @@ npm run build       # produce dist/
 | `src/args.ts` | Argument parsing |
 | `src/config.ts` | Reading and validating `devfleet.yaml` and `.env` |
 | `src/graph.ts` | Target resolution, cycle detection, start waves |
-| `src/runner.ts` | Process launch, health waiting, restart and shutdown cleanup |
-| `src/control.ts` | Control socket between `devfleet up` and `restart`/`stop`/`status`/`down` |
+| `src/runner.ts` | Service state, start/restart/stop in dependency order, shutdown |
+| `src/services.ts`, `src/process.ts` | Launching, health-checking, and stopping one service process |
+| `src/builds.ts`, `src/gradle.ts` | Build commands and the Gradle daemons they use |
+| `src/java.ts` | Finding jars and building the `java -jar` command |
+| `src/auto-restart.ts` | Automatic restarts after a crash |
+| `src/watch.ts` | Source change detection for `up --watch` |
+| `src/control.ts` | Control socket between `devfleet up` and `start`/`restart`/`stop`/`status`/`down` |
 | `src/infra.ts` | Docker Compose infra startup and readiness |
 | `src/init.ts` | Project analysis: folder walk, Compose matching, and the generated `devfleet.yaml` |
 | `src/stack.ts` | What a language's detector takes and returns |
@@ -353,11 +358,11 @@ npm run build       # produce dist/
 
 The diagrams follow the [C4 model](https://c4model.com/), zooming in one level at a time, plus a sequence diagram for `devfleet restart`.
 
-**Level 1: System context.** devfleet sits between the developer, the local service processes, the Docker Compose infra, and `devfleet.yaml`.
+**Level 1: System context.** devfleet sits between the developer and the tools it drives: the service processes, the build tool (Gradle or Maven), and Docker Compose.
 
 ![C4 level 1: system context](docs/architecture/c4-1-system-context.svg)
 
-**Level 2: Containers.** A running `devfleet up` is a supervisor process. The `restart`, `stop`, `status`, and `down` commands run as separate CLI processes and reach it through a local control socket. Both processes derive the socket path from the path of `devfleet.yaml`.
+**Level 2: Containers.** A running `devfleet up` is a supervisor process. The `start`, `restart`, `stop`, `status`, and `down` commands run as separate CLI processes and reach it through a local control socket. Both processes derive the socket path from the path of `devfleet.yaml`.
 
 ![C4 level 2: containers](docs/architecture/c4-2-container.svg)
 
@@ -367,7 +372,7 @@ The diagrams follow the [C4 model](https://c4model.com/), zooming in one level a
 
 `Fleet` (`src/runner.ts`) plans the run and handles shutdown and the `start`, `restart`, and `stop` requests. It hands the rest to smaller modules: `builds.ts` runs build commands and stops the Gradle daemons they used, `services.ts` starts, checks, and stops one service process, `auto-restart.ts` schedules automatic restarts, `watch.ts` looks for changed files, and `infra.ts` brings up the Compose containers.
 
-**`devfleet restart` sequence.** Services stop in reverse wave order (dependents first) and start again in wave order, each one only once its dependencies are ready. The client receives progress lines while this runs, then a single result line.
+**`devfleet restart` sequence.** Services with a `build` are built first, and one whose build fails keeps its running process. The rest stop in reverse wave order (dependents first) and start again in wave order, each one only once its dependencies are ready. The client receives progress lines while this runs, then a single result line.
 
 ![Sequence diagram of devfleet restart](docs/architecture/restart-sequence.svg)
 
