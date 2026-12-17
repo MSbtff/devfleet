@@ -4,34 +4,22 @@ import { spawnSync } from 'node:child_process';
 import YAML from 'yaml';
 import { parseEnv } from './config.ts';
 import { waves } from './graph.ts';
-import { RULES, type AppFacts, type DetectorRule } from './detectors.ts';
+import { RULES, type DetectorRule } from './detectors.ts';
+import { nodeStack } from './node.ts';
+import { springStack } from './spring.ts';
+import { expandShellVars, toPort, type ComposeService, type Stack, type StackApp, type StackContext } from './stack.ts';
 import { isRecord } from './types.ts';
 
 const SKIP_DIRS = new Set(['node_modules', 'build', 'target', 'out', 'bin', 'dist', 'gradle', 'src']);
-const BUILD_FILES = ['build.gradle.kts', 'build.gradle', 'pom.xml'] as const;
-const APP_CONFIGS = ['application.yml', 'application.yaml', 'application.properties'] as const;
 const COMPOSE_FILES = ['compose.yaml', 'compose.yml', 'docker-compose.yml', 'docker-compose.yaml'] as const;
 const MAX_DEPTH = 3;
+const NODE_INSPECTOR_PORT = 9229;
+const STACKS: readonly Stack[] = [springStack, nodeStack];
 
-type BuildFile = (typeof BUILD_FILES)[number];
-
-interface FoundApp {
-  dir: string;
-  buildFile: BuildFile;
-  buildText: string;
-  appConfig: string;
-}
-
-export interface DetectedApp extends FoundApp {
+export interface DetectedApp extends StackApp {
+  stack: Stack;
   name: string;
   composeName: string | null;
-  port: number;
-  health: string | null;
-  runDir: string;
-  cmd: string;
-  build: { cmd: string; dir: string } | null;
-  jar: string | null;
-  facts: AppFacts;
   roles: string[];
   dependsOn: string[];
 }
@@ -46,13 +34,6 @@ export interface DetectedProject {
   warnings: string[];
 }
 
-interface ComposeService {
-  name: string;
-  buildDir: string | null;
-  image: string | null;
-  dependsOn: string[];
-}
-
 interface ComposeProject {
   file: string;
   services: Record<string, ComposeService>;
@@ -65,21 +46,15 @@ export function detectProject(
   const root = path.resolve(rootDir);
   const envFile = fs.existsSync(path.join(root, '.env')) ? '.env' : null;
   const envVars = envFile ? parseEnv(fs.readFileSync(path.join(root, envFile), 'utf8')) : {};
-  const found: FoundApp[] = [];
-  walk(root, 0, found);
-  const apps: DetectedApp[] = found.map((app) => ({
-    ...app,
-    ...describeApp(app, root, envVars, jar),
-    name: '',
-    composeName: null,
-    roles: [],
-    dependsOn: [],
-  }));
+  const compose = loadCompose(root, useDocker, envVars);
+  const composeServices = Object.values(compose?.services ?? {});
+  const apps: DetectedApp[] = [];
+  walk(root, 0, { root, envVars, jar, composeFor: (dir) => composeServices.find((s) => s.buildDir === dir) }, apps);
 
-  const compose = loadCompose(root, useDocker);
-  const byDir = new Map(apps.map((a) => [a.dir, a]));
+  const byDir = new Map<string, DetectedApp>();
+  for (const app of apps) if (!byDir.has(app.dir)) byDir.set(app.dir, app);
   const composeToApp = new Map<string, DetectedApp>();
-  for (const svc of Object.values(compose?.services ?? {})) {
+  for (const svc of composeServices) {
     const app = svc.buildDir ? byDir.get(svc.buildDir) : undefined;
     if (app && !app.composeName) {
       app.composeName = svc.name;
@@ -89,7 +64,8 @@ export function detectProject(
 
   const usedNames = new Set<string>();
   for (const app of apps) {
-    const base = app.composeName ?? kebab(path.basename(app.dir));
+    const first = byDir.get(app.dir);
+    const base = app.composeName ?? (first && first !== app ? `${first.name}-${app.stack.id}` : kebab(path.basename(app.dir)));
     let name = base;
     for (let n = 2; usedNames.has(name); n += 1) name = `${base}-${n}`;
     usedNames.add(name);
@@ -116,9 +92,9 @@ export function detectProject(
 
   const warnings: string[] = [];
   for (const rule of RULES) {
-    const users = apps.filter((a) => rule.uses(a.facts));
+    const users = apps.filter((a) => a.facts && rule.uses(a.facts));
     if (!users.length) continue;
-    const server = rule.serves ? apps.find((a) => rule.serves!(a.facts)) : undefined;
+    const server = rule.serves ? apps.find((a) => a.facts && rule.serves!(a.facts)) : undefined;
     if (server) {
       server.roles.push(rule.label);
       for (const app of users) if (app !== server) addDependency(apps, app, server);
@@ -134,6 +110,8 @@ export function detectProject(
         `but no ${rule.label} server was found. Start it yourself, or add it to compose.yaml and list it under infra.`,
     );
   }
+  for (const app of apps) warnings.push(...app.warnings.map((w) => `${app.name}: ${w}`));
+  warnings.push(...sharedPorts(apps));
 
   return {
     root,
@@ -144,6 +122,20 @@ export function detectProject(
     infra: compose ? Object.keys(compose.services).filter((n) => infra.has(n)) : [],
     warnings,
   };
+}
+
+function sharedPorts(apps: readonly DetectedApp[]): string[] {
+  const byPort = new Map<number, DetectedApp[]>();
+  for (const app of apps) {
+    if (app.port) byPort.set(app.port, [...(byPort.get(app.port) ?? []), app]);
+  }
+  return [...byPort]
+    .filter(([, users]) => users.length > 1 && users.some((a) => a.stack !== springStack))
+    .map(
+      ([port, users]) =>
+        `Port ${port} is used by more than one service (${users.map((a) => a.name).join(', ')}). ` +
+        'Only one of them can run on it, so change the others in the app and here.',
+    );
 }
 
 function addDependency(apps: readonly DetectedApp[], app: DetectedApp, target: DetectedApp): boolean {
@@ -177,7 +169,7 @@ function findInfraService(
   return svc?.name ?? null;
 }
 
-function walk(dir: string, depth: number, acc: FoundApp[]): void {
+function walk(dir: string, depth: number, ctx: StackContext, acc: DetectedApp[]): void {
   let entries: fs.Dirent[];
   try {
     entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -185,121 +177,22 @@ function walk(dir: string, depth: number, acc: FoundApp[]): void {
     return;
   }
   const names = new Set(entries.map((e) => e.name));
-  const buildFile = BUILD_FILES.find((f) => names.has(f));
-  if (buildFile) {
-    const resources = path.join(dir, 'src', 'main', 'resources');
-    const appConfig = APP_CONFIGS.map((f) => path.join(resources, f)).find((f) => fs.existsSync(f));
-    const buildText = appConfig ? readText(path.join(dir, buildFile)) : null;
-    if (appConfig && buildText && /org\.springframework\.boot|spring-boot/.test(buildText)) {
-      acc.push({ dir, buildFile, buildText, appConfig });
-    }
+  let own = ctx;
+  for (const stack of STACKS) {
+    const app = stack.detect(dir, names, own);
+    if (!app) continue;
+    acc.push({ ...app, stack, name: '', composeName: null, roles: [], dependsOn: [] });
+    own = { ...ctx, composeFor: () => undefined };
   }
   if (depth >= MAX_DEPTH) return;
   for (const entry of entries) {
     if (entry.isDirectory() && !entry.name.startsWith('.') && !SKIP_DIRS.has(entry.name)) {
-      walk(path.join(dir, entry.name), depth + 1, acc);
+      walk(path.join(dir, entry.name), depth + 1, ctx, acc);
     }
   }
 }
 
-function describeApp(app: FoundApp, root: string, envVars: Record<string, string>, jar: boolean) {
-  const props = readSpringProps(app.appConfig);
-  const resolve = (key: string): string | null =>
-    props[key] == null ? null : resolvePlaceholders(String(props[key]), envVars);
-  const port = toPort(resolve('server.port')) ?? 8080;
-  const managementPort = toPort(resolve('management.server.port'));
-  const basePath = trimSlash(resolve('management.endpoints.web.base-path') ?? '/actuator');
-  const contextPath = trimSlash(resolve('server.servlet.context-path') ?? '');
-  const hasActuator = /spring-boot-starter-actuator/.test(app.buildText);
-  let health: string | null = null;
-  if (hasActuator) {
-    health =
-      managementPort && managementPort !== port
-        ? `http://127.0.0.1:${managementPort}${basePath}/health`
-        : `http://127.0.0.1:${port}${contextPath}${basePath}/health`;
-  }
-  return {
-    port,
-    health,
-    ...(jar ? jarCommand(app, root) : { ...runCommand(app, root), build: null, jar: null }),
-    facts: { buildText: app.buildText, props },
-  };
-}
-
-function runCommand(app: FoundApp, root: string): { runDir: string; cmd: string } {
-  const gradle = app.buildFile !== 'pom.xml';
-  const wrapper = gradle ? 'gradlew' : 'mvnw';
-  const task = gradle ? 'bootRun' : 'spring-boot:run';
-  if (fs.existsSync(path.join(app.dir, wrapper))) return { runDir: app.dir, cmd: `./${wrapper} ${task}` };
-  for (let dir = path.dirname(app.dir); dir.startsWith(root); dir = path.dirname(dir)) {
-    if (fs.existsSync(path.join(dir, wrapper))) {
-      const rel = path.relative(dir, app.dir).split(path.sep);
-      const cmd = gradle ? `./gradlew :${rel.join(':')}:bootRun` : `./mvnw -pl ${rel.join('/')} spring-boot:run`;
-      return { runDir: dir, cmd };
-    }
-    if (dir === root) break;
-  }
-  return { runDir: app.dir, cmd: gradle ? 'gradle bootRun' : 'mvn spring-boot:run' };
-}
-
-function jarCommand(app: FoundApp, root: string): Pick<DetectedApp, 'runDir' | 'cmd' | 'build' | 'jar'> {
-  const gradle = app.buildFile !== 'pom.xml';
-  const wrapper = gradle ? 'gradlew' : 'mvnw';
-  const jar = gradle ? 'build/libs/*.jar' : 'target/*.jar';
-  const result = (cmd: string, dir: string) => ({ runDir: app.dir, cmd: '', build: { cmd, dir }, jar });
-  if (fs.existsSync(path.join(app.dir, wrapper))) {
-    return result(gradle ? './gradlew bootJar' : './mvnw -q -DskipTests package', app.dir);
-  }
-  for (let dir = path.dirname(app.dir); dir.startsWith(root); dir = path.dirname(dir)) {
-    if (fs.existsSync(path.join(dir, wrapper))) {
-      const rel = path.relative(dir, app.dir).split(path.sep);
-      const cmd = gradle ? `./gradlew :${rel.join(':')}:bootJar` : `./mvnw -q -DskipTests -pl ${rel.join('/')} -am package`;
-      return result(cmd, dir);
-    }
-    if (dir === root) break;
-  }
-  return result(gradle ? 'gradle bootJar' : 'mvn -q -DskipTests package', app.dir);
-}
-
-export function readSpringProps(file: string): Record<string, unknown> {
-  const text = fs.readFileSync(file, 'utf8');
-  const result: Record<string, unknown> = {};
-  if (file.endsWith('.properties')) {
-    for (const raw of text.split(/\r?\n/)) {
-      const line = raw.trim();
-      if (!line || line.startsWith('#') || line.startsWith('!')) continue;
-      const match = line.match(/^([^=:\s]+)\s*[=:]\s*(.*)$/);
-      if (match) result[match[1]!] = match[2];
-    }
-    return result;
-  }
-  for (const doc of YAML.parseAllDocuments(text)) {
-    const value: unknown = doc.toJS();
-    if (!isRecord(value)) continue;
-    const flat: Record<string, unknown> = {};
-    flatten(value, '', flat);
-    if (flat['spring.config.activate.on-profile'] || flat['spring.profiles']) continue;
-    Object.assign(result, flat);
-  }
-  return result;
-}
-
-function flatten(value: Record<string, unknown>, prefix: string, out: Record<string, unknown>): void {
-  for (const [key, child] of Object.entries(value)) {
-    const full = prefix ? `${prefix}.${key}` : key;
-    if (isRecord(child)) flatten(child, full, out);
-    else out[full] = child;
-  }
-}
-
-export function resolvePlaceholders(text: string, env: Record<string, string>): string {
-  return text.replace(
-    /\$\{([^:}]+)(?::([^}]*))?\}/g,
-    (_, key: string, fallback: string | undefined) => env[key] ?? fallback ?? '',
-  );
-}
-
-function loadCompose(root: string, useDocker: boolean): ComposeProject | null {
+function loadCompose(root: string, useDocker: boolean, envVars: Record<string, string>): ComposeProject | null {
   const file = COMPOSE_FILES.find((f) => fs.existsSync(path.join(root, f)));
   if (!file) return null;
   let doc: unknown = null;
@@ -337,9 +230,35 @@ function loadCompose(root: string, useDocker: boolean): ComposeProject | null {
     const dependsOn = Array.isArray(s.depends_on)
       ? s.depends_on.map(String)
       : Object.keys(isRecord(s.depends_on) ? s.depends_on : {});
-    services[name] = { name, buildDir, image: typeof s.image === 'string' ? s.image : null, dependsOn };
+    services[name] = {
+      name,
+      buildDir,
+      image: typeof s.image === 'string' ? s.image : null,
+      dependsOn,
+      containerPort: containerPort(s.ports, envVars),
+      envPort: environmentPort(s.environment, envVars),
+    };
   }
   return { file, services };
+}
+
+function containerPort(ports: unknown, envVars: Record<string, string>): number | null {
+  const targets = (Array.isArray(ports) ? ports : [])
+    .map((p) => {
+      const target = isRecord(p) ? p.target : expandShellVars(String(p), envVars).split('/')[0]!.split(':').pop();
+      return toPort(String(target));
+    })
+    .filter((port) => port !== NODE_INSPECTOR_PORT);
+  return new Set(targets).size === 1 ? targets[0]! : null;
+}
+
+function environmentPort(environment: unknown, envVars: Record<string, string>): number | null {
+  const value = Array.isArray(environment)
+    ? environment.map(String).find((e) => e.startsWith('PORT='))?.slice('PORT='.length)
+    : isRecord(environment) && environment.PORT != null
+      ? String(environment.PORT)
+      : null;
+  return value == null ? null : toPort(expandShellVars(value, envVars));
 }
 
 export function renderConfig(project: DetectedProject): string {
@@ -362,7 +281,7 @@ export function renderConfig(project: DetectedProject): string {
       '',
     );
   }
-  if (project.jar) {
+  if (project.jar && (!project.apps.length || project.apps.some((a) => a.jar))) {
     lines.push(
       '# Jar mode: each app is built once and run with java -jar, so no Gradle daemon stays busy per app.',
       '# Builds run one at a time and reuse one daemon, which is stopped once the builds are done.',
@@ -394,26 +313,22 @@ export function renderConfig(project: DetectedProject): string {
     } else {
       lines.push(`    cmd: ${scalar(app.cmd)}`);
     }
-    lines.push(`    port: ${app.port}`);
+    const env = Object.entries(app.env).map(([key, value]) => `${key}: ${scalar(value)}`);
+    if (env.length) lines.push(`    env: { ${env.join(', ')} }`);
+    if (app.port) lines.push(`    port: ${app.port}`);
+    else lines.push('    # port: not found. Set the port this service listens on, or it counts as ready as soon as it starts');
     if (app.dependsOn.length) lines.push(`    depends_on: [${app.dependsOn.map(scalar).join(', ')}]`);
-    lines.push(app.health ? `    health: ${scalar(app.health)}` : '    # health: when omitted, the service is ready once the port accepts connections');
+    if (app.health) lines.push(`    health: ${scalar(app.health)}`);
+    else if (app.port) lines.push('    # health: when omitted, the service is ready once the port accepts connections');
     lines.push('');
   }
-  if (!project.apps.length) lines.push('  # No Spring Boot apps were found. Add your services here.', '');
+  if (!project.apps.length) lines.push('  # No Spring Boot apps or Node services were found. Add your services here.', '');
   lines.push(
     '# Group services you often start together, then run `devfleet up core`.',
     '# groups:',
     `#   core: [${ordered.slice(0, 2).join(', ')}]`,
   );
   return `${lines.join('\n')}\n`;
-}
-
-function readText(file: string): string | null {
-  try {
-    return fs.readFileSync(file, 'utf8');
-  } catch {
-    return null;
-  }
 }
 
 export function scalar(value: string): string {
@@ -435,14 +350,4 @@ export function kebab(name: string): string {
       .replace(/^-+|-+$/g, '')
       .toLowerCase() || 'app'
   );
-}
-
-function toPort(value: string | null): number | null {
-  const n = Number(value);
-  return Number.isInteger(n) && n > 0 && n < 65536 ? n : null;
-}
-
-function trimSlash(value: string): string {
-  if (!value || value === '/') return '';
-  return `/${value.replace(/^\/+|\/+$/g, '')}`;
 }

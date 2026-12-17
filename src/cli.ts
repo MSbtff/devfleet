@@ -22,7 +22,7 @@ const HELP = `devfleet ${version} — start local microservices in dependency or
 
 Usage
   devfleet init [--jar]          analyze the project and create a devfleet.yaml draft
-                                 (--jar: build jars and run them with java -jar instead of bootRun)
+                                 (--jar: build the Spring Boot jars and run them with java -jar)
   devfleet up [name...]          start services (or groups) in dependency order
   devfleet status                show each service's port and health
   devfleet start <name...>       add services (and their dependencies) to the running \`devfleet up\`
@@ -78,7 +78,11 @@ function cmdInit(opts: Args): void {
   if (fs.existsSync(target) && !opts.force) fail(`${CONFIG_NAMES[0]} already exists. Use --force to overwrite it.`);
   fs.writeFileSync(target, text);
   console.log(`Created ${CONFIG_NAMES[0]}.`);
-  console.log(`  Spring Boot apps (${project.apps.length}): ${project.apps.map((a) => a.name).join(', ') || 'none'}`);
+  for (const stack of new Set(project.apps.map((a) => a.stack))) {
+    const names = project.apps.filter((a) => a.stack === stack).map((a) => a.name);
+    console.log(`  ${stack.label} (${names.length}): ${names.join(', ')}`);
+  }
+  if (!project.apps.length) console.log('  No Spring Boot apps or Node services were found.');
   for (const app of project.apps.filter((a) => a.roles.length)) {
     console.log(`  ${app.roles.join(', ')} server: ${app.name} (apps that use it start after it)`);
   }

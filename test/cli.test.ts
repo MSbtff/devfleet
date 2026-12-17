@@ -7,7 +7,7 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { parseArgs, unknownFlags } from '../src/args.ts';
 import { isPortOpen } from '../src/ports.ts';
-import { CLI, fake, freePort, tempDir } from './helpers.ts';
+import { CLI, fake, freePort, tempDir, write } from './helpers.ts';
 
 const { version } = createRequire(import.meta.url)('../package.json') as { version: string };
 
@@ -184,6 +184,32 @@ test('init: 만들기, 덮어쓰기 거부, --force, --print', async () => {
   const forced = await run(['init', '--force'], root);
   assert.equal(forced.code, 0);
   assert.match(fs.readFileSync(file, 'utf8'), /port: 8081/);
+});
+
+test('init → up: 찾은 Node 서비스를 의존성 순서대로 실제로 띄운다', async () => {
+  const root = tempDir('devfleet-cli-init-node-');
+  const [apiPort, webPort] = [await freePort(), await freePort()];
+  const server = `import http from 'node:http';\nhttp.createServer((_, res) => res.end('ok')).listen(process.env.PORT);\n`;
+  for (const name of ['api', 'web']) {
+    write(root, `${name}/package.json`, JSON.stringify({ type: 'module', scripts: { dev: 'node server.js' } }));
+    write(root, `${name}/server.js`, server);
+  }
+  write(root, 'compose.yaml', `services:
+  web: { build: ./web, environment: { PORT: ${webPort} }, depends_on: [api] }
+  api: { build: ./api, environment: { PORT: ${apiPort} } }
+`);
+  const created = await run(['init'], root);
+  assert.equal(created.code, 0, created.stderr);
+  assert.match(created.stdout, /^ {2}Node services \(2\): api, web$/m);
+  assert.doesNotMatch(created.stdout, /Spring Boot/);
+
+  const up = start(['up'], root);
+  await up.waitFor(/✔ web ready/);
+  assert.ok(up.output().indexOf('✔ api ready') < up.output().indexOf('web starting:'), up.output());
+  assert.equal(await (await fetch(`http://127.0.0.1:${apiPort}`)).text(), 'ok');
+  up.child.kill('SIGINT');
+  assert.equal(await up.exited, 130);
+  assert.equal(await isPortOpen(webPort), false);
 });
 
 test('up --dry-run은 실행하지 않고 단계별 계획을 보여준다', async () => {

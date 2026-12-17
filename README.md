@@ -40,9 +40,10 @@ devfleet              │ gateway-server     ✔ ready  7070  5.1s   15296
 
 ## Features
 
-- **Project analysis with `init`**: finds Spring Boot apps (Gradle or Maven, single or multi-module) and fills in the port, Actuator health URL, and run command.
-  With `init --jar`, each app is built once and run with `java -jar` instead of `bootRun`, so no Gradle daemon stays busy per service.
+- **Project analysis with `init`**: finds Spring Boot apps (Gradle or Maven, single or multi-module) and Node services (`package.json`), and fills in the port, run command, and, for Spring, the Actuator health URL.
+  With `init --jar`, each Spring Boot app is built once and run with `java -jar` instead of `bootRun`, so no Gradle daemon stays busy per service.
   Placeholders such as `${PORT:7071}` in `application.yml` are resolved against `.env`.
+  For Node it picks the `dev`, `start:dev`, or `start` script and the package manager (npm, pnpm, yarn, bun), and skips libraries and workspace roots that only start their children ([details](#node-services)).
   If there is a `compose.yaml`, service order and required infrastructure (DB, Redis, Kafka, …) are taken from `depends_on`.
 - **Spring Cloud awareness**: apps that use Config Server, Eureka, Consul, or Nacos are started after that server.
   If the server is an app in the same project, devfleet depends on it; if it is an external product, devfleet finds it in `compose.yaml` and adds it to infra, or warns when it cannot.
@@ -77,7 +78,7 @@ npm link            # makes the devfleet command available everywhere
 
 | Command | Description |
 |---|---|
-| `devfleet init` | Analyze the current folder and create `devfleet.yaml` (`--print`: print instead of writing, `--force`: overwrite, `--jar`: [jar mode](#jar-mode)) |
+| `devfleet init` | Find the Spring Boot apps and [Node services](#node-services) in the current folder and create `devfleet.yaml` (`--print`: print instead of writing, `--force`: overwrite, `--jar`: [jar mode](#jar-mode) for the Spring Boot apps) |
 | `devfleet up [name...]` | Start services or groups together with their dependencies. Starts everything when no name is given |
 | `devfleet status` | Port and health status of each service, plus the process holding the port. While `devfleet up` is running, a FLEET column shows what it knows (starting, crashed, stopped, …) |
 | `devfleet start <name...>` | Add services or groups, with their dependencies, to the running `devfleet up` from another terminal. Services that are already running are left alone (`--no-deps`: only check that dependencies are running, `--no-build` skips builds) |
@@ -170,6 +171,23 @@ When `health` is omitted, the service is ready as soon as `port` accepts connect
 `health: { tcp: 9090 }` checks another port, and `tcp: true` the service's own; `interval` sets the seconds between checks (default 1). Times are plain numbers of seconds, so write `timeout: 60`, not `60s`. Service names may use letters, digits, and `. _ - @ +`.
 A setting devfleet doesn't know is an error, so typos like `depend_on` are caught. Keys starting with `x-` are ignored, so you can keep YAML anchors there and share settings with `<<: *anchor`.
 HTTP health checks treat 2xx and 3xx responses as healthy. Spring Actuator returns 503 while a dependency such as the DB is DOWN, so devfleet waits until the service is actually usable.
+
+### Node services
+
+`devfleet init` adds a folder when its `package.json` has a `dev`, `start:dev`, or `start` script (in that order) that runs a server. Scripts that only compile or watch, such as `tsc -w` or `tsup --watch`, don't count, and neither does a root script that only starts other packages (`turbo`, `nx`, `lerna`, `pnpm -r`, `npm run dev --workspaces`, or `concurrently` with one command per child folder).
+
+The package manager comes from `packageManager` or the lockfile, looking from the service's folder up to the project root.
+
+The port is filled in only when something in the project says so:
+
+1. `--port`, `-p`, or `PORT=` in the script
+2. `PORT` in the service's own `.env`, or in its Compose `environment` (not for tools that ignore `PORT`, such as Vite)
+3. the framework's config file (`vite.config.ts`, `nuxt.config.ts`, `angular.json`, …), then its default, such as 3000 for Next and 5173 for Vite
+4. the container side of the port mapping in `compose.yaml`
+
+Otherwise `init` leaves `port` out and writes a comment in its place. Without a port, devfleet can't tell when the service is ready, so add it yourself. `init` also warns when a Node service ends up on the same port as another service.
+
+The root `.env` is injected into every service, so a `PORT` in it would move every Node service to that port. In that case `init` writes the port found above into the service's `env`.
 
 ### Automatic restarts
 
@@ -323,7 +341,10 @@ npm run build       # produce dist/
 | `src/runner.ts` | Process launch, health waiting, restart and shutdown cleanup |
 | `src/control.ts` | Control socket between `devfleet up` and `restart`/`stop`/`status`/`down` |
 | `src/infra.ts` | Docker Compose infra startup and readiness |
-| `src/init.ts` | Spring Boot and Compose project analysis |
+| `src/init.ts` | Project analysis: folder walk, Compose matching, and the generated `devfleet.yaml` |
+| `src/stack.ts` | What a language's detector takes and returns |
+| `src/spring.ts` | Spring Boot apps (Gradle, Maven) |
+| `src/node.ts`, `src/node-script.ts` | Node services: package manager and port, and what a `package.json` script really starts |
 | `src/detectors.ts` | Spring Cloud server detection rules (Config, Eureka, Consul, Nacos) |
 | `src/health.ts`, `src/ports.ts` | Health checks and port ownership |
 | `src/logger.ts` | Colored, prefixed logs and log files |
@@ -352,7 +373,7 @@ The diagrams follow the [C4 model](https://c4model.com/), zooming in one level a
 
 ### Adding a detection rule
 
-Add one object to `RULES` in `src/detectors.ts` and `init` will recognize a new component.
+Add one object to `RULES` in `src/detectors.ts` and `init` will recognize a new Spring component. Rules only look at Spring Boot apps.
 
 ```ts
 {
@@ -366,9 +387,12 @@ Add one object to `RULES` in `src/detectors.ts` and `init` will recognize a new 
 If the server is a Spring Boot app in the same project, add `serves: (app) => ...` so the server app can be recognized.
 Rules are applied in array order, and a dependency that would create a cycle with an earlier rule is not added.
 
+To detect another language, write a `Stack` (see `src/node.ts`) and add it to `STACKS` in `src/init.ts`.
+
 ## Roadmap
 
-- [ ] Detect Node, Python, and Go services (`package.json`, `pyproject.toml`, `go.mod`)
+- [x] Detect Node services (`package.json`)
+- [ ] Detect Python and Go services (`pyproject.toml`, `go.mod`)
 - [x] Jar mode: build once with `bootJar` and run `java -jar`, so Gradle daemons don't stay resident per service
 - [x] `devfleet restart <name>` to restart one running service from another terminal
 - [x] `devfleet start <name>` to add services to a running `devfleet up`

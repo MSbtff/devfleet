@@ -27,6 +27,12 @@ export function tempDir(prefix = 'devfleet-'): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
+export function write(root: string, rel: string, text: string): void {
+  const file = path.join(root, rel);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, text);
+}
+
 export interface Setup {
   config: Config;
   out: PassThrough;
