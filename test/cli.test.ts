@@ -488,3 +488,26 @@ test('다른 터미널에서 restart → stop → status → down으로 실행 �
   assert.equal(after.code, 1);
   assert.match(after.stderr, /No devfleet up is running for this project/);
 });
+
+test('status: 포트 없는 서비스는 실행 중인 up이 아는 대로 실행 중, 멈춤, 모름을 보여준다', async () => {
+  const worker = `${JSON.stringify(process.execPath)} -e "setInterval(() => {}, 1000)"`;
+  const root = project({ services: { a: { cmd: worker }, b: { cmd: worker }, c: { cmd: worker } } });
+  const up = start(['up', 'a', 'b'], root);
+  try {
+    await up.waitFor(/Ctrl\+C stops everything/);
+    const stop = await run(['stop', 'b'], root);
+    assert.equal(stop.code, 0, stop.stderr);
+
+    const status = await run(['status'], root);
+    assert.match(status.stdout, /a +● running +✔ ready +PID \d+/);
+    assert.match(status.stdout, /b +○ stopped +■ stopped/);
+    assert.match(status.stdout, /^c +\? no port$/m);
+
+    up.child.kill('SIGINT');
+    assert.equal(await up.exited, 130);
+  } finally {
+    up.child.kill('SIGKILL');
+  }
+  const after = await run(['status'], root);
+  assert.match(after.stdout, /a +\? no port/);
+});

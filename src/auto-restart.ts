@@ -55,10 +55,11 @@ export function createAutoRestarts(
         }
         attempts += 1;
         const delay = Math.min(restartDelayMs * 2 ** (attempts - 1), MAX_RESTART_DELAY_MS);
-        ctx.set(name, { status: 'restarting', attempts, restarts: (ctx.state.get(name)?.restarts ?? 0) + 1 });
+        ctx.set(name, { status: 'restarting', attempts });
         ctx.logger.warn(name, `restarting in ${formatSeconds(delay)} (attempt ${attempts}/${svc.maxRestarts})`);
         await sleep(delay, cancelled);
         if (cancelled.aborted) return;
+        ctx.set(name, { restarts: (ctx.state.get(name)?.restarts ?? 0) + 1 });
         await stopOne(name, false);
         if (cancelled.aborted) return;
         if (await startAgain(name, cancelled)) return;
