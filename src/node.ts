@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import YAML from 'yaml';
 import { parseEnv } from './config.ts';
+import { listenPort } from './node-listen.ts';
 import { analyzeScript, type ScriptRun, type ScriptScope, type ServerCommand } from './node-script.ts';
 import { expandShellVars, readText, toPort, type Stack, type StackContext } from './stack.ts';
 import { isRecord } from './types.ts';
@@ -155,9 +156,21 @@ function serverPort(
     const port = toPort(ownEnv.PORT) ?? composePort;
     if (port) return { port, env: toPort(envVars.PORT) === port ? {} : { PORT: String(port) } };
   }
-  if (!framework || configured === null) return null;
+  if (!framework) return listenFound(server, dir, ownEnv, envVars);
+  if (configured === null) return null;
   const port = configured ?? framework.port;
   return { port, env: framework.ignoresPortEnv ? {} : keepPort(port, envVars) };
+}
+
+function listenFound(
+  server: ServerCommand,
+  dir: string,
+  ownEnv: Record<string, string>,
+  envVars: Record<string, string>,
+): FoundPort | null {
+  const found = listenPort(server, dir, { ...ownEnv, ...envVars });
+  if (!found) return null;
+  return { port: found.port, env: found.envName === 'PORT' ? keepPort(found.port, envVars) : {} };
 }
 
 function keepPort(port: number, envVars: Record<string, string>): Record<string, string> {

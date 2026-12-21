@@ -226,8 +226,12 @@ async function cmdStatus(opts: Args): Promise<void> {
   const rows = await Promise.all(
     Object.values(config.services).map(async (svc): Promise<string[]> => {
       if (!svc.port) {
-        const ok = svc.health.type !== 'none' && (await checkOnce(svc.health));
-        return [svc.name, '', ok ? '● healthy' : '? no port', ''];
+        const checked = svc.health.type !== 'none';
+        const healthy = checked && (await checkOnce(svc.health));
+        const pid = managed.get(svc.name)?.pid;
+        if (pid) return [svc.name, '', healthy || !checked ? '● running' : '◐ running, health failing', `PID ${pid}`];
+        if (healthy) return [svc.name, '', '● healthy', ''];
+        return [svc.name, '', managed.has(svc.name) ? '○ stopped' : '? no port', ''];
       }
       const port = String(svc.port);
       if (!(await isPortOpen(svc.port))) return [svc.name, port, '○ stopped', ''];

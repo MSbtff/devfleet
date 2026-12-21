@@ -80,7 +80,7 @@ npm link            # makes the devfleet command available everywhere
 |---|---|
 | `devfleet init` | Find the Spring Boot apps and [Node services](#node-services) in the current folder and create `devfleet.yaml` (`--print`: print instead of writing, `--force`: overwrite, `--jar`: [jar mode](#jar-mode) for the Spring Boot apps) |
 | `devfleet up [name...]` | Start services or groups together with their dependencies. Starts everything when no name is given |
-| `devfleet status` | Port and health status of each service, plus the process holding the port. While `devfleet up` is running, a FLEET column shows what it knows (starting, crashed, stopped, …) |
+| `devfleet status` | Port and health status of each service, plus the process holding the port. While `devfleet up` is running, a FLEET column shows what it knows (starting, crashed, stopped, …), and services without a port show whether their process is running |
 | `devfleet start <name...>` | Add services or groups, with their dependencies, to the running `devfleet up` from another terminal. Services that are already running are left alone (`--no-deps`: only check that dependencies are running, `--no-build` skips builds) |
 | `devfleet restart <name...>` | Restart services or groups inside the running `devfleet up`, from another terminal. Services with a `build` are rebuilt first (`--no-build` skips it) |
 | `devfleet stop <name...>` | Stop services or groups inside the running `devfleet up`; `devfleet restart` brings them back |
@@ -183,7 +183,8 @@ The port is filled in only when something in the project says so:
 1. `--port`, `-p`, or `PORT=` in the script
 2. `PORT` in the service's own `.env`, or in its Compose `environment` (not for tools that ignore `PORT`, such as Vite)
 3. the framework's config file (`vite.config.ts`, `nuxt.config.ts`, `angular.json`, …), then its default, such as 3000 for Next and 5173 for Vite
-4. the container side of the port mapping in `compose.yaml`
+4. for other servers (NestJS, Express, Fastify, …), the port passed to `listen()` in the entry file: the file the script runs, `src/main.ts` (or `nest-cli.json`) for `nest start`, or `main` in `package.json`. A number such as `listen(3000)` or `listen(process.env.PORT ?? 3000)` counts; a port that comes from a config object or another file doesn't, and neither does a file with several different ports
+5. the container side of the port mapping in `compose.yaml`
 
 Otherwise `init` leaves `port` out and writes a comment in its place. Without a port, devfleet can't tell when the service is ready, so add it yourself. `init` also warns when a Node service ends up on the same port as another service.
 
@@ -349,7 +350,7 @@ npm run build       # produce dist/
 | `src/init.ts` | Project analysis: folder walk, Compose matching, and the generated `devfleet.yaml` |
 | `src/stack.ts` | What a language's detector takes and returns |
 | `src/spring.ts` | Spring Boot apps (Gradle, Maven) |
-| `src/node.ts`, `src/node-script.ts` | Node services: package manager and port, and what a `package.json` script really starts |
+| `src/node.ts`, `src/node-script.ts`, `src/node-listen.ts` | Node services: package manager and port, what a `package.json` script really starts, and the port its entry file passes to `listen()` |
 | `src/detectors.ts` | Spring Cloud server detection rules (Config, Eureka, Consul, Nacos) |
 | `src/health.ts`, `src/ports.ts` | Health checks and port ownership |
 | `src/logger.ts` | Colored, prefixed logs and log files |

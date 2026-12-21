@@ -118,6 +118,7 @@ test('자동 재시작을 기다리는 서비스는 stop 요청이 취소하고 
     assert.equal(fleet.summarize()[0]?.status, 'stopped');
     assert.equal(await settled(fleet.allExited, 300), false, '요청으로 멈춘 서비스는 다시 띄울 수 있어야 한다');
     assert.equal((output().match(/flaky starting:/g) ?? []).length, 1, '다시 띄우지 않아야 한다');
+    assert.equal(fleet.summarize()[0]?.restarts, 0, '취소된 재시작은 세지 않는다');
   } finally {
     await fleet.stop();
   }

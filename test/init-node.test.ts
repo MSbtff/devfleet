@@ -146,6 +146,48 @@ test('init: 프레임워크 기본 포트는 설정 파일에 다른 포트가 �
   assert.equal(detectOne({ start: 'ng serve' }, { 'app/angular.json': '{ "serve": { "options": { "port": 4300 } } }' })?.port, 4300);
 });
 
+test('init: 프레임워크가 없으면 진입 파일의 listen()에 적힌 포트를 쓴다', () => {
+  const nest = (main: string, files: Files = {}) =>
+    detectOne({ 'start:dev': 'nest start --watch' }, { 'app/src/main.ts': main, ...files })?.port;
+  assert.equal(nest('async function bootstrap() {\n  const app = await NestFactory.create(AppModule);\n  await app.listen(process.env.PORT ?? 3000);\n}\n'), 3000);
+  assert.equal(nest('await app.listen(4100);'), 4100);
+  assert.equal(nest('await app.listen(8080);', { 'app/nest-cli.json': '{ "sourceRoot": "apps/api/src" }' }), null, 'nest-cli.json의 sourceRoot를 따른다');
+  assert.equal(nest('', { 'app/nest-cli.json': '{ "sourceRoot": "server", "entryFile": "boot" }', 'app/server/boot.ts': 'app.listen(4200)' }), 4200);
+
+  const express = (start: string, files: Files) => detectOne({ start }, files)?.port;
+  const server = "const PORT = process.env.PORT || 5000;\napp.listen(PORT, () => console.log(`http://localhost:${PORT}`));\n";
+  assert.equal(express('node server.js', { 'app/server.js': server }), 5000);
+  assert.equal(express('node dist/index.js', { 'app/src/index.ts': server }), 5000, '빌드 결과 대신 src의 원본을 읽는다');
+  assert.equal(express('nodemon', { 'app/package.json': pkg({ start: 'nodemon' }, { main: 'app.js' }), 'app/app.js': server }), 5000);
+  assert.equal(express('tsx watch src/index.ts', { 'app/src/index.ts': 'const port = parseInt(process.env.PORT ?? "5100", 10);\nserver.listen(port);' }), 5100);
+  assert.equal(express('node index.js', { 'app/index.js': 'await fastify.listen({ port: Number(process.env.PORT) || 5200, host: "0.0.0.0" });' }), 5200);
+  assert.equal(express('node index.js', { 'app/index.js': 'const port = 5300;\nawait fastify.listen({ port });' }), 5300);
+  assert.equal(express('node index.js', { 'app/index.js': 'const port = process.env.PORT || 5350\napp.listen(port, () => {})\n' }), 5350, '세미콜론이 없는 코드');
+  assert.equal(express('node index.js', { 'app/index.js': 'app.listen(process.env.API_PORT ?? 5400)', 'app/.env': 'API_PORT=5500\n' }), 5500);
+
+  const none = (code: string) => express('node index.js', { 'app/index.js': code });
+  assert.equal(none('app.listen(config.port)'), null, '설정 객체에서 오는 값은 추측하지 않는다');
+  assert.equal(none('app.listen(process.env.PORT)'), null);
+  assert.equal(none('app.listen(port)'), null, '어디서 오는지 모르는 변수');
+  assert.equal(none('http.listen(3000);\nadmin.listen(3001);'), null, '포트가 여럿이면 고르지 않는다');
+  assert.equal(none('// app.listen(3000)\nmodule.exports = app;'), null, '주석은 읽지 않는다');
+  assert.equal(none('import "./server.js";'), null, '다른 파일까지 따라가지 않는다');
+});
+
+test('init: listen()이 PORT를 읽으면 루트 .env의 PORT가 덮지 못하게 env에 적는다', () => {
+  const { config } = detect({
+    '.env': 'PORT=8080\n',
+    'api/package.json': pkg({ start: 'node server.js' }),
+    'api/server.js': 'app.listen(process.env.PORT || 3000);',
+    'fixed/package.json': pkg({ start: 'node server.js' }),
+    'fixed/server.js': 'app.listen(3001);',
+  });
+  assert.equal(config.services.api?.port, 3000);
+  assert.deepEqual(config.services.api?.env, { PORT: '3000' });
+  assert.equal(config.services.fixed?.port, 3001);
+  assert.deepEqual(config.services.fixed?.env, {});
+});
+
 test('init: 서비스의 .env PORT를 쓰고, 루트 .env의 PORT가 덮지 못하게 env에 적는다', () => {
   const { config, project } = detect({
     '.env': 'PORT=8080\n',
