@@ -102,7 +102,7 @@ export function startFleet(config: Config, names: readonly string[] = [], opts: 
     service,
     serviceEnv,
   };
-  const builds = createBuilds(ctx);
+  const builds = createBuilds(ctx, { rebuildsExpected: () => watching().some((name) => service(name).build) });
   const launcher = createLauncher(ctx, {
     externalTimeoutMs,
     onCrash: (name) => autoRestarts.schedule(name),

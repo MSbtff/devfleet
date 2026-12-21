@@ -31,7 +31,7 @@ export interface Service {
   watch: Watch | null;
 }
 
-export type GradleDaemonPolicy = 'stop' | 'keep';
+export type GradleDaemonPolicy = 'auto' | 'stop' | 'keep';
 
 export type RestartPolicy = 'no' | 'on-failure';
 

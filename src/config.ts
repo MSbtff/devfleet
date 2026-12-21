@@ -256,10 +256,10 @@ function normalizeRestart(value: unknown, label: string, fallback: RestartPolicy
 }
 
 function normalizeGradleDaemon(value: unknown, errors: string[]): GradleDaemonPolicy {
-  if (value == null || value === 'stop') return 'stop';
-  if (value === 'keep') return 'keep';
+  if (value == null) return 'auto';
+  if (value === 'stop' || value === 'keep') return value;
   errors.push('gradle_daemon must be "stop" or "keep".');
-  return 'stop';
+  return 'auto';
 }
 
 function normalizeJavaOpts(value: unknown, label: string, errors: string[]): string {
