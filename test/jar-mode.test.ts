@@ -9,7 +9,7 @@ import { findJar, openJ9Options } from '../src/java.ts';
 import { parseElapsed, stopDaemons, withDaemonRegistry } from '../src/gradle.ts';
 import { spawn } from 'node:child_process';
 import { isPortOpen } from '../src/ports.ts';
-import { FAKE, fake, freePort, setup, sleep, tempDir } from './helpers.ts';
+import { FAKE, fake, freePort, setup, sleep, tempDir, write } from './helpers.ts';
 
 const FAKE_BUILD = fileURLToPath(new URL('./fixtures/fake-build.ts', import.meta.url));
 const node = JSON.stringify(process.execPath);
@@ -249,8 +249,9 @@ async function eventually(check: () => boolean, ms = 8000): Promise<boolean> {
   return check();
 }
 
-test('gradle_daemon은 "stop"(기본값) 또는 "keep"', () => {
-  assert.equal(normalizeConfig({ services: { a: { cmd: 'x' } } }, '/p').gradleDaemon, 'stop');
+test('gradle_daemon은 "stop" 또는 "keep"이고, 없으면 상황에 맞춘다', () => {
+  assert.equal(normalizeConfig({ services: { a: { cmd: 'x' } } }, '/p').gradleDaemon, 'auto');
+  assert.equal(normalizeConfig({ gradle_daemon: 'stop', services: { a: { cmd: 'x' } } }, '/p').gradleDaemon, 'stop');
   assert.equal(normalizeConfig({ gradle_daemon: 'keep', services: { a: { cmd: 'x' } } }, '/p').gradleDaemon, 'keep');
   assert.deepEqual(normalizeConfig({ gradle_daemon: 'never', services: { a: { cmd: 'x' } } }, '/p').errors, [
     'gradle_daemon must be "stop" or "keep".',
@@ -289,6 +290,63 @@ test('빌드가 끝나면 빌드가 띄운 Gradle 데몬만 멈추고, restart�
     assert.ok(await eventually(() => !alive(again)), 'restart의 빌드가 띄운 데몬도 멈춘다');
   } finally {
     await fleet.stop();
+  }
+});
+
+test('--watch: 다시 빌드할 서비스를 감시하는 동안 Gradle 데몬을 유지하고, 끝날 때 멈춘다', { skip }, async () => {
+  const port = await freePort();
+  const root = tempDir();
+  write(root, 'src/app.txt', '1');
+  const { config, out, output } = setup(
+    {
+      env: { JAVA_HOME: fakeJavaHome() },
+      services: { a: { build: build('a', root, '--daemon'), jar: 'build/libs/*.jar', java_opts: `--port=${port}`, port } },
+    },
+    root,
+  );
+  const fleet = startFleet(config, [], { out, color: false, watch: true, watchIntervalMs: 50 });
+  let first = 0;
+  try {
+    await fleet.ready;
+    first = daemonPids(root)[0]!;
+    write(root, 'src/app.txt', 'changed');
+    assert.ok(await eventually(() => (output().match(/✔ a ready in/g) ?? []).length === 2), output());
+    assert.deepEqual(daemonPids(root), [first, first], '다시 빌드할 때 같은 데몬을 쓴다');
+    assert.equal(alive(first), true);
+    assert.doesNotMatch(output(), /stopped the Gradle daemon/);
+  } finally {
+    await fleet.stop();
+  }
+  assert.equal(alive(first), false, 'up이 끝나면 데몬을 남기지 않는다');
+});
+
+test('--watch: gradle_daemon: stop이거나 다시 빌드할 서비스가 없으면 빌드 뒤에 데몬을 멈춘다', { skip }, async () => {
+  for (const [extra, watched] of [
+    [{ gradle_daemon: 'stop' }, true],
+    [{}, false],
+  ] as const) {
+    const port = await freePort();
+    const root = tempDir();
+    const { config, out, output } = setup(
+      {
+        ...extra,
+        env: { JAVA_HOME: fakeJavaHome() },
+        services: {
+          a: { build: build('a', root, '--daemon'), jar: 'build/libs/*.jar', java_opts: `--port=${port}`, port, watch: watched },
+          worker: { cmd: `${JSON.stringify(process.execPath)} -e "setInterval(() => {}, 1000)"`, watch: 'lib' },
+        },
+      },
+      root,
+    );
+    const fleet = startFleet(config, [], { out, color: false, watch: true, watchIntervalMs: 50 });
+    try {
+      await fleet.ready;
+      const [pid] = daemonPids(root);
+      assert.ok(pid);
+      assert.ok(await eventually(() => !alive(pid)), output());
+    } finally {
+      await fleet.stop();
+    }
   }
 });
 

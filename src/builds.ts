@@ -27,12 +27,16 @@ export interface Builds {
   kill(): void;
 }
 
-export function createBuilds(ctx: FleetContext): Builds {
+export interface BuildsOptions {
+  rebuildsExpected(): boolean;
+}
+
+export function createBuilds(ctx: FleetContext, { rebuildsExpected }: BuildsOptions): Builds {
   const builds = new Set<ChildProcess>();
   let buildSlots = ctx.config.buildConcurrency;
   const buildQueue: (() => void)[] = [];
   let pendingBuilds = 0;
-  const daemonDir = ctx.config.gradleDaemon === 'stop' ? path.join(ctx.config.root, '.devfleet', 'gradle-daemons') : null;
+  const daemonDir = ctx.config.gradleDaemon === 'keep' ? null : path.join(ctx.config.root, '.devfleet', 'gradle-daemons');
   let daemonStop: Promise<void> | null = null;
   const startupBuilds = new Map<string, StartupBuild>();
 
@@ -108,6 +112,7 @@ export function createBuilds(ctx: FleetContext): Builds {
     if (!daemonDir) return Promise.resolve();
     if (daemonStop && !(force && shutdown)) return daemonStop;
     if (!shutdown && (pendingBuilds || ctx.stopping)) return Promise.resolve();
+    if (!shutdown && ctx.config.gradleDaemon === 'auto' && rebuildsExpected()) return Promise.resolve();
     const current: Promise<void> = (async () => {
       const pids = await stopDaemons(daemonDir, { force });
       if (pids.length) {
