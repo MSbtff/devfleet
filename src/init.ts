@@ -6,15 +6,16 @@ import { parseEnv } from './config.ts';
 import { waves } from './graph.ts';
 import { RULES, type DetectorRule } from './detectors.ts';
 import { nodeStack } from './node.ts';
+import { pythonStack } from './python.ts';
 import { springStack } from './spring.ts';
 import { expandShellVars, toPort, type ComposeService, type Stack, type StackApp, type StackContext } from './stack.ts';
 import { isRecord } from './types.ts';
 
-const SKIP_DIRS = new Set(['node_modules', 'build', 'target', 'out', 'bin', 'dist', 'gradle', 'src']);
+const SKIP_DIRS = new Set(['node_modules', 'build', 'target', 'out', 'bin', 'dist', 'gradle', 'src', 'venv', '__pycache__']);
 const COMPOSE_FILES = ['compose.yaml', 'compose.yml', 'docker-compose.yml', 'docker-compose.yaml'] as const;
 const MAX_DEPTH = 3;
 const NODE_INSPECTOR_PORT = 9229;
-const STACKS: readonly Stack[] = [springStack, nodeStack];
+const STACKS: readonly Stack[] = [springStack, nodeStack, pythonStack];
 
 export interface DetectedApp extends StackApp {
   stack: Stack;
@@ -322,7 +323,7 @@ export function renderConfig(project: DetectedProject): string {
     else if (app.port) lines.push('    # health: when omitted, the service is ready once the port accepts connections');
     lines.push('');
   }
-  if (!project.apps.length) lines.push('  # No Spring Boot apps or Node services were found. Add your services here.', '');
+  if (!project.apps.length) lines.push('  # No Spring Boot, Node, or Python services were found. Add your services here.', '');
   lines.push(
     '# Group services you often start together, then run `devfleet up core`.',
     '# groups:',
