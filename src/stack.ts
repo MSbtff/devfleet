@@ -31,7 +31,7 @@ export interface StackApp {
 }
 
 export interface Stack {
-  id: 'spring' | 'node';
+  id: 'spring' | 'node' | 'python';
   label: string;
   detect: (dir: string, files: ReadonlySet<string>, ctx: StackContext) => StackApp | null;
 }
@@ -55,4 +55,8 @@ export function expandShellVars(text: string, env: Record<string, string | undef
     (whole, braced: string | undefined, fallback: string | undefined, bare: string | undefined) =>
       env[braced ?? bare ?? ''] ?? fallback ?? whole,
   );
+}
+
+export function keepPort(port: number, envVars: Record<string, string>): Record<string, string> {
+  return envVars.PORT == null || toPort(envVars.PORT) === port ? {} : { PORT: String(port) };
 }
