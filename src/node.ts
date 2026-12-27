@@ -4,7 +4,7 @@ import YAML from 'yaml';
 import { parseEnv } from './config.ts';
 import { listenPort } from './node-listen.ts';
 import { analyzeScript, type ScriptRun, type ScriptScope, type ServerCommand } from './node-script.ts';
-import { expandShellVars, readText, toPort, type Stack, type StackContext } from './stack.ts';
+import { expandShellVars, keepPort, readText, toPort, type Stack, type StackContext } from './stack.ts';
 import { isRecord } from './types.ts';
 
 type PackageManager = 'npm' | 'pnpm' | 'yarn' | 'bun';
@@ -171,10 +171,6 @@ function listenFound(
   const found = listenPort(server, dir, { ...ownEnv, ...envVars });
   if (!found) return null;
   return { port: found.port, env: found.envName === 'PORT' ? keepPort(found.port, envVars) : {} };
-}
-
-function keepPort(port: number, envVars: Record<string, string>): Record<string, string> {
-  return envVars.PORT == null || toPort(envVars.PORT) === port ? {} : { PORT: String(port) };
 }
 
 function flagValue(words: readonly string[], names: readonly string[]): string | null {

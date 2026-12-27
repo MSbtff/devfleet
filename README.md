@@ -40,10 +40,11 @@ devfleet              │ gateway-server     ✔ ready  7070  5.1s   15296
 
 ## Features
 
-- **Project analysis with `init`**: finds Spring Boot apps (Gradle or Maven, single or multi-module) and Node services (`package.json`), and fills in the port, run command, and, for Spring, the Actuator health URL.
+- **Project analysis with `init`**: finds Spring Boot apps (Gradle or Maven, single or multi-module), Node services (`package.json`), and Python services (FastAPI, Flask, Django), and fills in the port, run command, and, for Spring, the Actuator health URL.
   With `init --jar`, each Spring Boot app is built once and run with `java -jar` instead of `bootRun`, so no Gradle daemon stays busy per service.
   Placeholders such as `${PORT:7071}` in `application.yml` are resolved against `.env`.
   For Node it picks the `dev`, `start:dev`, or `start` script and the package manager (npm, pnpm, yarn, bun), and skips libraries and workspace roots that only start their children ([details](#node-services)).
+  For Python it finds the app object or `manage.py` and runs it with the project's virtual environment, uv, or Poetry ([details](#python-services)).
   If there is a `compose.yaml`, service order and required infrastructure (DB, Redis, Kafka, …) are taken from `depends_on`.
 - **Spring Cloud awareness**: apps that use Config Server, Eureka, Consul, or Nacos are started after that server.
   If the server is an app in the same project, devfleet depends on it; if it is an external product, devfleet finds it in `compose.yaml` and adds it to infra, or warns when it cannot.
@@ -78,7 +79,7 @@ npm link            # makes the devfleet command available everywhere
 
 | Command | Description |
 |---|---|
-| `devfleet init` | Find the Spring Boot apps and [Node services](#node-services) in the current folder and create `devfleet.yaml` (`--print`: print instead of writing, `--force`: overwrite, `--jar`: [jar mode](#jar-mode) for the Spring Boot apps) |
+| `devfleet init` | Find the Spring Boot apps, [Node services](#node-services), and [Python services](#python-services) in the current folder and create `devfleet.yaml` (`--print`: print instead of writing, `--force`: overwrite, `--jar`: [jar mode](#jar-mode) for the Spring Boot apps) |
 | `devfleet up [name...]` | Start services or groups together with their dependencies. Starts everything when no name is given |
 | `devfleet status` | Port and health status of each service, plus the process holding the port. While `devfleet up` is running, a FLEET column shows what it knows (starting, crashed, stopped, …), and services without a port show whether their process is running |
 | `devfleet start <name...>` | Add services or groups, with their dependencies, to the running `devfleet up` from another terminal. Services that are already running are left alone (`--no-deps`: only check that dependencies are running, `--no-build` skips builds) |
@@ -189,6 +190,25 @@ The port is filled in only when something in the project says so:
 Otherwise `init` leaves `port` out and writes a comment in its place. Without a port, devfleet can't tell when the service is ready, so add it yourself. `init` also warns when a Node service ends up on the same port as another service.
 
 The root `.env` is injected into every service, so a `PORT` in it would move every Node service to that port. In that case `init` writes the port found above into the service's `env`.
+
+### Python services
+
+`devfleet init` adds a folder when it has a `pyproject.toml`, `requirements*.txt`, `Pipfile`, `setup.py`, or `manage.py`, and a FastAPI, Flask, or Django server. Libraries and scripts are skipped.
+
+| Found | Command |
+|---|---|
+| `manage.py` | `manage.py runserver <port>` |
+| an entry file that starts its own server under `if __name__ == "__main__":`, with `uvicorn.run(...)` or `app.run(...)` | that file, such as `python main.py` |
+| a FastAPI app object, or a `create_app()` function | `uvicorn main:app --port <port>` |
+| a Flask app object, or a `create_app()` function | `flask --app main run --port <port>` |
+
+Entry files are the one the `Dockerfile` command names, then `main.py`, `app.py`, `server.py`, `api.py`, `asgi.py`, `wsgi.py`, and `run.py` in the folder itself, `app`, `api`, `server`, `backend`, and `src`.
+
+The command runs through `uv`, `poetry`, `pdm`, or `pipenv` when the project uses one, and otherwise with the Python in `.venv` or `venv`, looking from the service's folder up to the project root. If there is none, it uses `python3` from `PATH` and `init` warns about it.
+
+The port of a file that starts its own server is read from its code, including a default such as `os.getenv("PORT", "8000")`. When the code computes it in another way, `init` runs the app with the port from the `Dockerfile`, or leaves `port` out with a comment if there is none. For the other commands `init` passes the port itself: the one from the `Dockerfile`, then the container side of the port mapping in `compose.yaml` (ports below 1024 don't count), then 8000, or 5000 for Flask. On macOS, AirPlay Receiver may already use port 5000.
+
+`init` also sets `PYTHONUNBUFFERED: "1"`, because Python holds back `print` output when it isn't writing to a terminal.
 
 ### Automatic restarts
 
@@ -352,6 +372,7 @@ npm run build       # produce dist/
 | `src/stack.ts` | What a language's detector takes and returns |
 | `src/spring.ts` | Spring Boot apps (Gradle, Maven) |
 | `src/node.ts`, `src/node-script.ts`, `src/node-listen.ts` | Node services: package manager and port, what a `package.json` script really starts, and the port its entry file passes to `listen()` |
+| `src/python.ts`, `src/python-source.ts` | Python services: virtual environment, command, and port, and the app object and port in the code |
 | `src/detectors.ts` | Spring Cloud server detection rules (Config, Eureka, Consul, Nacos) |
 | `src/health.ts`, `src/ports.ts` | Health checks and port ownership |
 | `src/logger.ts` | Colored, prefixed logs and log files |
@@ -399,7 +420,8 @@ To detect another language, write a `Stack` (see `src/node.ts`) and add it to `S
 ## Roadmap
 
 - [x] Detect Node services (`package.json`)
-- [ ] Detect Python and Go services (`pyproject.toml`, `go.mod`)
+- [x] Detect Python services (FastAPI, Flask, Django)
+- [ ] Detect Go services (`go.mod`)
 - [x] Jar mode: build once with `bootJar` and run `java -jar`, so Gradle daemons don't stay resident per service
 - [x] `devfleet restart <name>` to restart one running service from another terminal
 - [x] `devfleet start <name>` to add services to a running `devfleet up`

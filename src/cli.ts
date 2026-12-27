@@ -82,7 +82,7 @@ function cmdInit(opts: Args): void {
     const names = project.apps.filter((a) => a.stack === stack).map((a) => a.name);
     console.log(`  ${stack.label} (${names.length}): ${names.join(', ')}`);
   }
-  if (!project.apps.length) console.log('  No Spring Boot apps or Node services were found.');
+  if (!project.apps.length) console.log('  No Spring Boot, Node, or Python services were found.');
   for (const app of project.apps.filter((a) => a.roles.length)) {
     console.log(`  ${app.roles.join(', ')} server: ${app.name} (apps that use it start after it)`);
   }
