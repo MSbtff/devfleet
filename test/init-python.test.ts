@@ -9,7 +9,6 @@ import { tempDir, write } from './helpers.ts';
 type Files = Record<string, string>;
 
 const VENV = process.platform === 'win32' ? '.venv/Scripts/python.exe' : '.venv/bin/python';
-const PY = path.normalize(VENV);
 const FASTAPI = 'from fastapi import FastAPI\n\napp = FastAPI()\n';
 const FLASK = 'from flask import Flask\n\napp = Flask(__name__)\n';
 const main = (body: string) => `\nif __name__ == "__main__":\n    ${body}\n`;
@@ -31,7 +30,7 @@ function detect(files: Files) {
 function one(files: Files, dependencies = 'fastapi\nuvicorn\nflask\n') {
   const inApp = Object.fromEntries(Object.entries(files).map(([rel, text]) => [`api/${rel}`, text]));
   const app = detect({ 'api/requirements.txt': dependencies, [`api/${VENV}`]: '', ...inApp }).apps.api;
-  return app ? [app.cmd.replace(`${PY} `, ''), app.port] : null;
+  return app ? [app.cmd.replace(`${VENV} `, ''), app.port] : null;
 }
 
 test('init: FastAPI, Flask, Django 서버를 찾고 라이브러리와 스크립트는 제외한다', () => {
@@ -51,12 +50,12 @@ test('init: FastAPI, Flask, Django 서버를 찾고 라이브러리와 스크립
     'notes/main.py': FASTAPI,
   });
   assert.deepEqual(names, ['admin', 'orders', 'web'], '의존성 파일이 없는 폴더도 제외한다');
-  assert.equal(config.services.orders?.cmd, `${PY} -m uvicorn main:app --port 8000`);
+  assert.equal(config.services.orders?.cmd, `${VENV} -m uvicorn main:app --port 8000`);
   assert.equal(config.services.orders?.port, 8000);
   assert.deepEqual(config.services.orders?.env, { PYTHONUNBUFFERED: '1' });
-  assert.equal(config.services.web?.cmd, `${PY} -m flask --app app run --port 5000`);
+  assert.equal(config.services.web?.cmd, `${VENV} -m flask --app app run --port 5000`);
   assert.equal(config.services.web?.port, 5000);
-  assert.equal(config.services.admin?.cmd, `${PY} manage.py runserver 8000`);
+  assert.equal(config.services.admin?.cmd, `${VENV} manage.py runserver 8000`);
   assert.deepEqual(project.warnings, [
     'Port 8000 is used by more than one service (admin, orders). Only one of them can run on it, so change the others in the app and here.',
   ]);
@@ -124,7 +123,7 @@ test('init: 가상 환경이나 uv, Poetry에 맞춰 실행하고, 없으면 경
   assert.deepEqual(cmd({ 'api/pyproject.toml': project, 'uv.lock': '' }), ['uv run uvicorn main:app --port 8000', 0], '워크스페이스 루트의 uv.lock');
   assert.deepEqual(cmd({ 'api/pyproject.toml': '[tool.poetry]\nname = "api"\n' }), ['poetry run uvicorn main:app --port 8000', 0]);
   assert.deepEqual(cmd({ 'api/Pipfile': '[packages]\nfastapi = "*"\n' }), ['pipenv run uvicorn main:app --port 8000', 0]);
-  assert.deepEqual(cmd({ 'api/requirements.txt': 'fastapi\n', 'uv.lock': '', [VENV]: '' }), [`${path.join('..', PY)} -m uvicorn main:app --port 8000`, 0], 'requirements.txt만 있으면 상위의 가상 환경만 쓴다');
+  assert.deepEqual(cmd({ 'api/requirements.txt': 'fastapi\n', 'uv.lock': '', [VENV]: '' }), [`../${VENV} -m uvicorn main:app --port 8000`, 0], 'requirements.txt만 있으면 상위의 가상 환경만 쓴다');
   const python = process.platform === 'win32' ? 'python' : 'python3';
   assert.deepEqual(cmd({ 'api/requirements.txt': 'fastapi\n' }), [`${python} -m uvicorn main:app --port 8000`, 1]);
 });

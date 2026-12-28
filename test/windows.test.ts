@@ -7,7 +7,8 @@ import { PassThrough } from 'node:stream';
 import { findListeners, parseNetstat } from '../src/ports.ts';
 import { windowsCommand } from '../src/process.ts';
 import { tail } from '../src/tail.ts';
-import { sleep, tempDir, write } from './helpers.ts';
+import { startFleet } from '../src/runner.ts';
+import { FAKE, freePort, IS_WIN, setup, sleep, tempDir, write } from './helpers.ts';
 
 test('findListeners: 포트를 듣고 있는 프로세스의 PID와 이름을 찾는다', async () => {
   const server = net.createServer();
@@ -16,7 +17,7 @@ test('findListeners: 포트를 듣고 있는 프로세스의 PID와 이름을 �
     const { port } = server.address() as net.AddressInfo;
     const listeners = await findListeners(port);
     assert.deepEqual(listeners.map((l) => l.pid), [process.pid]);
-    assert.match(listeners[0]!.command, /node/i);
+    assert.match(listeners[0]!.command, IS_WIN ? /^node\.exe$/i : /./);
   } finally {
     server.close();
   }
@@ -50,6 +51,21 @@ test('windowsCommand: 실행할 파일의 경로만 역슬래시로 바꾸고 �
   assert.equal(convert('cd/d C:\\work'), 'cd/d C:\\work');
   assert.equal(convert('"C:/Program Files/java" -jar a/b.jar'), '"C:/Program Files/java" -jar a/b.jar');
   assert.equal(convert('npm run dev'), 'npm run dev');
+});
+
+test('./gradlew처럼 쓴 명령은 Windows에서 gradlew.bat을 실행한다', async () => {
+  const port = await freePort();
+  const { config, out, output, root } = setup({ services: { api: { dir: 'api', cmd: `./gradlew --port=${port}`, port } } });
+  write(root, 'api/gradlew', `#!/bin/sh\necho from sh\nexec "${process.execPath}" "${FAKE}" "$@"\n`);
+  write(root, 'api/gradlew.bat', `@echo off\r\necho from bat\r\n"${process.execPath}" "${FAKE}" %*\r\n`);
+  fs.chmodSync(path.join(root, 'api', 'gradlew'), 0o755);
+  const fleet = startFleet(config, [], { out, color: false });
+  try {
+    assert.equal((await fleet.ready)[0]?.status, 'ready', output());
+    assert.match(output(), IS_WIN ? /from bat/ : /from sh/);
+  } finally {
+    await fleet.stop();
+  }
 });
 
 test('tail: 마지막 n줄만 보여주고, 끝에 줄바꿈이 없거나 한글이 섞인 긴 파일도 읽는다', async () => {
