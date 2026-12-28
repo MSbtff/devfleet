@@ -1,10 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
+import { IS_WIN } from './process.ts';
 
 const REGISTRY_PROPERTY = 'org.gradle.daemon.registry.base';
 const LOG_FILE = /^daemon-(\d+)\.out\.log$/;
-const IS_WIN = process.platform === 'win32';
 
 export function withDaemonRegistry(env: NodeJS.ProcessEnv, dir: string): NodeJS.ProcessEnv {
   const option = IS_WIN
@@ -92,7 +92,12 @@ const isAlive = (pid: number): boolean => {
 };
 
 const removeLogs = (log: DaemonLog) => {
-  for (const file of log.files) fs.rmSync(file, { force: true });
+  for (const file of log.files) {
+    try {
+      fs.rmSync(file, { force: true });
+    } catch {
+    }
+  }
 };
 
 export async function stopDaemons(dir: string, { force = false }: { force?: boolean } = {}): Promise<number[]> {

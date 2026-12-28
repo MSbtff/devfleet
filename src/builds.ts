@@ -5,7 +5,7 @@ import { isPortOpen } from './ports.ts';
 import { checkOnce } from './health.ts';
 import { stopDaemons, withDaemonRegistry } from './gradle.ts';
 import { displayPath, formatSeconds } from './format.ts';
-import { IS_WIN, killGroup, waitForExit, waitGroupExit } from './process.ts';
+import { IS_WIN, killGroup, shellCommand, waitForExit, waitGroupExit } from './process.ts';
 import type { FleetContext } from './fleet-types.ts';
 
 interface BuildToken {
@@ -78,7 +78,7 @@ export function createBuilds(ctx: FleetContext, { rebuildsExpected }: BuildsOpti
       if (startup && ctx.state.get(name)?.status === 'waiting') ctx.set(name, { status: 'building' });
       ctx.logger.info(name, `building: ${build.cmd}  (${displayPath(ctx.config.root, build.dir)})`);
       const startedAt = Date.now();
-      const child = spawn(build.cmd, {
+      const child = spawn(shellCommand(build.cmd, build.dir), {
         cwd: build.dir,
         env,
         shell: true,
@@ -155,7 +155,7 @@ export function createBuilds(ctx: FleetContext, { rebuildsExpected }: BuildsOpti
     run: (name, { startup = false } = {}) => buildService(name, { startup }),
     begin: startBuild,
     async interrupt(force) {
-      for (const child of builds) killGroup(child, force ? 'SIGKILL' : 'SIGINT');
+      if (force || !ctx.interrupted) for (const child of builds) killGroup(child, force ? 'SIGKILL' : 'SIGINT');
       await Promise.all([...builds].map(stopBuild));
     },
     async finish(force) {

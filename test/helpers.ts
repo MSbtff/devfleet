@@ -3,12 +3,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import net from 'node:net';
 import path from 'node:path';
+import { execFile, type ChildProcess } from 'node:child_process';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { normalizeConfig } from '../src/config.ts';
 import type { Config } from '../src/types.ts';
 
 export const FAKE = fileURLToPath(new URL('./fixtures/fake-service.ts', import.meta.url));
+export const IS_WIN = process.platform === 'win32';
+const CTRL_C = fileURLToPath(new URL('./fixtures/ctrl-c.ps1', import.meta.url));
 export const CLI = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
 
 export const fake = (flags: string): string =>
@@ -50,3 +53,25 @@ export function setup(raw: Record<string, unknown>, root: string = tempDir()): S
 }
 
 export const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+export function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function pressCtrlC(child: ChildProcess): Promise<void> {
+  if (!IS_WIN) {
+    child.kill('SIGINT');
+    return Promise.resolve();
+  }
+  const args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', CTRL_C, '-TargetId', String(child.pid)];
+  return new Promise((resolve, reject) => {
+    execFile('powershell.exe', args, { windowsHide: true }, (err, stdout, stderr) =>
+      err ? reject(new Error(`Ctrl+C를 보내지 못함: ${err.message}\n${stdout}${stderr}`)) : resolve(),
+    );
+  });
+}

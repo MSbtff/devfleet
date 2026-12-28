@@ -4,7 +4,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { findConfig, loadConfig, CONFIG_NAMES } from './config.ts';
-import { startFleet, planUp, type Plan } from './runner.ts';
+import { startFleet, planUp, type Plan, type StopOptions } from './runner.ts';
 import { formatSummary, formatTable, displayPath, statusLabel } from './format.ts';
 import { describeCommand } from './java.ts';
 import { controlPath, serveControl, sendControl, UnsafeControlDirError } from './control.ts';
@@ -13,6 +13,8 @@ import { composeArgs } from './infra.ts';
 import { detectProject, renderConfig } from './init.ts';
 import { isPortOpen, findListeners, describeListeners } from './ports.ts';
 import { checkOnce, describeHealth } from './health.ts';
+import { IS_WIN } from './process.ts';
+import { tail } from './tail.ts';
 import type { Config } from './types.ts';
 import { parseArgs, unknownFlags, type Args } from './args.ts';
 
@@ -145,15 +147,15 @@ async function cmdUp(opts: Args): Promise<void> {
   const { logger } = fleet;
   let signals = 0;
   let remoteShutdown = false;
-  const shutdown = async (code: number) => {
-    await fleet.stop();
+  const shutdown = async (code: number, options?: StopOptions) => {
+    await fleet.stop(options);
     process.exit(code);
   };
-  const onSignal = () => {
+  const onSignal = (signal: NodeJS.Signals) => {
     signals += 1;
     if (signals === 1) {
       logger.system('Shutting down… (press Ctrl+C again to force)');
-      void shutdown(130);
+      void shutdown(130, { interrupted: IS_WIN && signal === 'SIGINT' });
     } else {
       void fleet.stop({ force: true }).then(() => process.exit(130));
     }
@@ -282,9 +284,13 @@ function cmdLogs(opts: Args): void {
   if (!config.services[name] && name !== 'infra') fail(`Unknown service: ${name}`);
   const file = path.join(config.logDir, `${name}.log`);
   if (!fs.existsSync(file)) fail(`No logs yet: ${path.relative(process.cwd(), file)}`);
-  const args = ['-n', str(opts.n) ?? '100', ...(opts.follow ? ['-f'] : []), file];
+  const lines = str(opts.n) ?? '100';
+  const args = ['-n', lines, ...(opts.follow ? ['-f'] : []), file];
   spawn('tail', args, { stdio: 'inherit' })
-    .on('error', (err) => fail(`Could not run tail: ${err.message}. Open ${path.relative(process.cwd(), file)} instead.`))
+    .on('error', () => {
+      if (!/^\d+$/.test(lines)) fail(`-n needs a number of lines, not ${lines}`);
+      tail(file, process.stdout, { lines: Number(lines), follow: Boolean(opts.follow) }).catch((err: Error) => fail(err.message));
+    })
     .on('exit', (code) => process.exit(code ?? 0));
 }
 

@@ -5,9 +5,7 @@ import path from 'node:path';
 import { normalizeConfig } from '../src/config.ts';
 import { startFleet, type Fleet } from '../src/runner.ts';
 import { changedFiles, takeSnapshot } from '../src/watch.ts';
-import { fake, freePort, setup, sleep, tempDir } from './helpers.ts';
-
-const skip = process.platform === 'win32';
+import { fake, freePort, IS_WIN, setup, sleep, tempDir } from './helpers.ts';
 
 async function until(check: () => boolean, what: string, timeout = 15_000): Promise<void> {
   const deadline = Date.now() + timeout;
@@ -28,7 +26,10 @@ const builds = (root: string) => {
   const file = path.join(root, 'builds.log');
   return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n').length : 0;
 };
-const BUILD = 'echo x >> ../builds.log && test ! -e ../broken';
+const BUILD = IS_WIN
+  ? 'echo x>> ..\\builds.log && if exist ..\\broken exit 1'
+  : 'echo x >> ../builds.log && test ! -e ../broken';
+const wait = (ms: number) => `${JSON.stringify(process.execPath)} -e "setTimeout(() => {}, ${ms})"`;
 const restarted = (fleet: Fleet, name: string, before: number | null | undefined) =>
   until(() => row(fleet, name)?.status === 'ready' && row(fleet, name)?.pid !== before, `${name} 재시작`);
 
@@ -87,7 +88,7 @@ test('takeSnapshot: 빌드 결과물과 숨김 파일은 빼고, src 안의 buil
   assert.deepEqual(changed.map((f) => path.basename(f)).sort(), ['New.java', 'pom.xml']);
 });
 
-test('--watch: 바뀐 서비스만 한 번 빌드해 재시작하고, 빌드가 실패하면 실행 중인 프로세스를 둔다', { skip }, async () => {
+test('--watch: 바뀐 서비스만 한 번 빌드해 재시작하고, 빌드가 실패하면 실행 중인 프로세스를 둔다', async () => {
   const [pa, pb] = await Promise.all([freePort(), freePort()]);
   const { config, out, output, root } = setup({
     services: {
@@ -112,7 +113,7 @@ test('--watch: 바뀐 서비스만 한 번 빌드해 재시작하고, 빌드가 
     await sleep(600);
     assert.equal(builds(root), 2, '연속 저장은 한 번만 빌드한다');
     assert.equal(row(fleet, 'b')?.pid, b);
-    assert.match(output(), /a src\/Main\.java changed; rebuilding/);
+    assert.match(output(), /a src[\\/]Main\.java changed; rebuilding/);
 
     const kept = row(fleet, 'a')?.pid;
     write(root, 'broken');
@@ -128,14 +129,16 @@ test('--watch: 바뀐 서비스만 한 번 빌드해 재시작하고, 빌드가 
   }
 });
 
-test('--watch: 빌드나 헬스 체크 중에 또 바뀌면 끝까지 기다리지 않고 새 코드로 다시 한다', { skip }, async () => {
+test('--watch: 빌드나 헬스 체크 중에 또 바뀌면 끝까지 기다리지 않고 새 코드로 다시 한다', async () => {
   const port = await freePort();
   const { config, out, root } = setup({
     services: {
       a: {
         dir: 'a',
-        build: `sleep 0.5; ${BUILD}`,
-        cmd: `if [ -e ../hang ]; then exec sleep 60; else ${fake(`--port=${port}`)}; fi`,
+        build: `${wait(500)} && ${BUILD}`,
+        cmd: IS_WIN
+          ? `if exist ..\\hang (${wait(60_000)}) else (${fake(`--port=${port}`)})`
+          : `if [ -e ../hang ]; then exec sleep 60; else ${fake(`--port=${port}`)}; fi`,
         port,
         health: { tcp: true, interval: 0.1, timeout: 60 },
       },
@@ -171,7 +174,7 @@ test('--watch: 빌드나 헬스 체크 중에 또 바뀌면 끝까지 기다리�
   }
 });
 
-test('--watch: 첫 빌드가 깨져도 기다렸다가, 고치면 건너뛴 의존 서비스까지 띄운다', { skip }, async () => {
+test('--watch: 첫 빌드가 깨져도 기다렸다가, 고치면 건너뛴 의존 서비스까지 띄운다', async () => {
   const [pa, pb] = await Promise.all([freePort(), freePort()]);
   const { config, out, root } = setup({
     services: {
@@ -199,7 +202,7 @@ test('--watch: 첫 빌드가 깨져도 기다렸다가, 고치면 건너뛴 의�
   }
 });
 
-test('--watch: build가 없는 서비스는 watch를 적으면 재시작하고, stop으로 멈춘 서비스는 다시 띄우지 않는다', { skip }, async () => {
+test('--watch: build가 없는 서비스는 watch를 적으면 재시작하고, stop으로 멈춘 서비스는 다시 띄우지 않는다', async () => {
   const port = await freePort();
   const { config, out, output, root } = setup({
     services: { a: { dir: 'a', cmd: fake(`--port=${port}`), port, watch: ['lib', 'nope'] } },
@@ -208,11 +211,11 @@ test('--watch: build가 없는 서비스는 watch를 적으면 재시작하고, 
   const fleet = startFleet(config, [], { out, color: false, watch: true, watchIntervalMs: 50 });
   try {
     await fleet.ready;
-    assert.match(output(), /a watch path not found: a\/nope/);
+    assert.match(output(), /a watch path not found: a[\\/]nope/);
     const before = row(fleet, 'a')?.pid;
     write(root, 'a/lib/app.js', 'changed');
     await restarted(fleet, 'a', before);
-    assert.match(output(), /a lib\/app\.js changed; restarting/);
+    assert.match(output(), /a lib[\\/]app\.js changed; restarting/);
 
     await fleet.stopServices(['a']);
     write(root, 'a/lib/app.js', 'changed again');
@@ -223,7 +226,7 @@ test('--watch: build가 없는 서비스는 watch를 적으면 재시작하고, 
   }
 });
 
-test('--watch: 함께 재시작하던 서비스 중 하나만 또 바뀌어도 나머지까지 다시 띄운다', { skip }, async () => {
+test('--watch: 함께 재시작하던 서비스 중 하나만 또 바뀌어도 나머지까지 다시 띄운다', async () => {
   const [pa, pb] = await Promise.all([freePort(), freePort()]);
   const health = { tcp: true, interval: 0.1 };
   const { config, out, root } = setup({
@@ -247,7 +250,7 @@ test('--watch: 함께 재시작하던 서비스 중 하나만 또 바뀌어도 �
   }
 });
 
-test('--watch: 서비스를 차례로 확인하는 사이에 공용 파일이 바뀌어도 함께 재시작한다', { skip }, async () => {
+test('--watch: 서비스를 차례로 확인하는 사이에 공용 파일이 바뀌어도 함께 재시작한다', async () => {
   const [pa, pb] = await Promise.all([freePort(), freePort()]);
   const health = { tcp: true, interval: 0.1 };
   const { config, out, output, root } = setup({
@@ -275,13 +278,13 @@ test('--watch: 서비스를 차례로 확인하는 사이에 공용 파일이 �
     armed = true;
     await restarted(fleet, 'a', before);
     const log = output().slice(mark);
-    assert.ok(log.indexOf('a common/x.js changed') < log.indexOf('b stopping'), log);
+    assert.ok(log.indexOf(`a ${path.join('common', 'x.js')} changed`) < log.indexOf('b stopping'), log);
   } finally {
     await fleet.stop();
   }
 });
 
-test('--watch: 헬스 체크 중에 깨진 코드를 저장하면, 남겨 둔 프로세스가 준비되는지 계속 확인한다', { skip }, async () => {
+test('--watch: 헬스 체크 중에 깨진 코드를 저장하면, 남겨 둔 프로세스가 준비되는지 계속 확인한다', async () => {
   const port = await freePort();
   const { config, out, output, root } = setup({
     services: { a: { dir: 'a', build: BUILD, cmd: fake(`--port=${port} --delay=1200`), port, health: { tcp: true, interval: 0.1 } } },
@@ -303,7 +306,7 @@ test('--watch: 헬스 체크 중에 깨진 코드를 저장하면, 남겨 둔 �
   }
 });
 
-test('--watch: infra를 띄우지 못하면 파일 변경을 기다리지 않고 끝난다', { skip }, async () => {
+test('--watch: infra를 띄우지 못하면 파일 변경을 기다리지 않고 끝난다', async () => {
   const { config, out } = setup({
     infra: { services: ['db'] },
     services: { a: { cmd: fake('--port=0'), health: 'none', watch: true } },

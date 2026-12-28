@@ -7,7 +7,7 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { parseArgs, unknownFlags } from '../src/args.ts';
 import { isPortOpen } from '../src/ports.ts';
-import { CLI, fake, freePort, tempDir, write } from './helpers.ts';
+import { CLI, fake, freePort, pressCtrlC, tempDir, write } from './helpers.ts';
 
 const { version } = createRequire(import.meta.url)('../package.json') as { version: string };
 
@@ -43,7 +43,7 @@ interface Running {
 }
 
 function start(args: string[], cwd: string): Running {
-  const child = spawn(process.execPath, [CLI, ...args], { cwd, env: { ...process.env, NO_COLOR: '1' } });
+  const child = spawn(process.execPath, [CLI, ...args], { cwd, env: { ...process.env, NO_COLOR: '1' }, windowsHide: true });
   let text = '';
   const listeners = new Set<() => void>();
   const onData = (c: Buffer) => {
@@ -207,7 +207,7 @@ test('init → up: 찾은 Node 서비스를 의존성 순서대로 실제로 띄
   await up.waitFor(/✔ web ready/);
   assert.ok(up.output().indexOf('✔ api ready') < up.output().indexOf('web starting:'), up.output());
   assert.equal(await (await fetch(`http://127.0.0.1:${apiPort}`)).text(), 'ok');
-  up.child.kill('SIGINT');
+  await pressCtrlC(up.child);
   assert.equal(await up.exited, 130);
   assert.equal(await isPortOpen(webPort), false);
 });
@@ -261,7 +261,7 @@ test('up → status → Ctrl+C: 모두 정리하고 exit 130, 이후 status·log
     assert.match(status.stdout, new RegExp(`a +${pa} +● healthy`));
     assert.match(status.stdout, new RegExp(`b +${pb} +● healthy`));
 
-    up.child.kill('SIGINT');
+    await pressCtrlC(up.child);
     assert.equal(await up.exited, 130);
     assert.match(up.output(), /Shutting down… \(press Ctrl\+C again to force\)/);
   } finally {
@@ -332,10 +332,10 @@ test('up: Ctrl+C 두 번이면 stop_timeout을 기다리지 않고 강제 종료
   const up = start(['up'], root);
   try {
     await up.waitFor(/Ctrl\+C stops everything/);
-    up.child.kill('SIGINT');
+    await pressCtrlC(up.child);
     await up.waitFor(/ignored SIGINT/);
     const started = Date.now();
-    up.child.kill('SIGINT');
+    await pressCtrlC(up.child);
     assert.equal(await up.exited, 130);
     assert.ok(Date.now() - started < 5000, '두 번째 Ctrl+C 뒤에는 바로 끝나야 한다');
   } finally {
@@ -344,15 +344,17 @@ test('up: Ctrl+C 두 번이면 stop_timeout을 기다리지 않고 강제 종료
   assert.equal(await isPortOpen(port), false);
 });
 
-test('logs, down: tail이나 docker가 없으면 스택트레이스 대신 이유를 알려 준다', () => {
+test('logs, down: tail이 없으면 직접 읽어 보여주고, docker가 없으면 스택트레이스 대신 이유를 알려 준다', () => {
   const root = project({ infra: { services: ['db'] }, services: { api: { cmd: 'true' } } });
   fs.mkdirSync(path.join(root, '.devfleet', 'logs'), { recursive: true });
-  fs.writeFileSync(path.join(root, '.devfleet', 'logs', 'api.log'), 'hello\n');
+  fs.writeFileSync(path.join(root, '.devfleet', 'logs', 'api.log'), 'one\ntwo\nthree\n');
   const env = { ...process.env, NO_COLOR: '1', PATH: tempDir('devfleet-empty-path-') };
-  const logs = spawnSync(process.execPath, [CLI, 'logs', 'api'], { cwd: root, env, encoding: 'utf8' });
-  assert.equal(logs.status, 1);
-  assert.match(logs.stderr, /Could not run tail: .*ENOENT/);
-  assert.doesNotMatch(logs.stderr, /at .*node:/);
+  const logs = spawnSync(process.execPath, [CLI, 'logs', 'api', '-n', '2'], { cwd: root, env, encoding: 'utf8' });
+  assert.equal(logs.status, 0);
+  assert.equal(logs.stdout, 'two\nthree\n');
+  const bad = spawnSync(process.execPath, [CLI, 'logs', 'api', '-n', 'many'], { cwd: root, env, encoding: 'utf8' });
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /-n needs a number of lines, not many/);
   const down = spawnSync(process.execPath, [CLI, 'down'], { cwd: root, env, encoding: 'utf8' });
   assert.equal(down.status, 1);
   assert.match(down.stderr, /Could not run docker to stop the infra containers: .*ENOENT/);
@@ -416,7 +418,7 @@ test('up -w: 감시 대상을 보여주고, 파일이 바뀌면 재시작하며,
     await up.waitFor(/Watching for changes: a\n/);
     fs.writeFileSync(path.join(root, 'src', 'app.js'), 'changed');
     await up.waitFor(/changed; restarting[\s\S]*✔ a ready in/);
-    up.child.kill('SIGINT');
+    await pressCtrlC(up.child);
     assert.equal(await up.exited, 130);
   } finally {
     up.child.kill('SIGKILL');
@@ -426,7 +428,7 @@ test('up -w: 감시 대상을 보여주고, 파일이 바뀌면 재시작하며,
   const none = start(['up', 'b', '-w'], project({ services: { b: { cmd: fake('--port=0'), health: 'none' } } }));
   try {
     await none.waitFor(/--watch: nothing to watch/);
-    none.child.kill('SIGINT');
+    await pressCtrlC(none.child);
     await none.exited;
   } finally {
     none.child.kill('SIGKILL');
@@ -503,7 +505,7 @@ test('status: 포트 없는 서비스는 실행 중인 up이 아는 대로 실�
     assert.match(status.stdout, /b +○ stopped +■ stopped/);
     assert.match(status.stdout, /^c +\? no port$/m);
 
-    up.child.kill('SIGINT');
+    await pressCtrlC(up.child);
     assert.equal(await up.exited, 130);
   } finally {
     up.child.kill('SIGKILL');

@@ -24,8 +24,33 @@ export async function isPortOpen(port: number, timeoutMs = 500): Promise<boolean
   return tryConnect(port, '::1', timeoutMs);
 }
 
+const run = (cmd: string, args: readonly string[]): Promise<string> =>
+  new Promise((resolve) => {
+    execFile(cmd, args, { windowsHide: true, timeout: 10_000, maxBuffer: 16 * 1024 * 1024 }, (_err, stdout) => resolve(stdout));
+  });
+
+export function parseNetstat(stdout: string, port: number): number[] {
+  const pids = stdout.split('\n').flatMap((line) => {
+    const [protocol, local, remote, ...rest] = line.trim().split(/\s+/);
+    if (protocol !== 'TCP' || !local?.endsWith(`:${port}`) || !remote?.endsWith(':0')) return [];
+    const pid = Number(rest.at(-1));
+    return Number.isInteger(pid) && pid > 0 ? [pid] : [];
+  });
+  return [...new Set(pids)];
+}
+
+async function findWindowsListeners(port: number): Promise<Listener[]> {
+  const pids = parseNetstat(await run('netstat', ['-ano']), port);
+  return Promise.all(
+    pids.map(async (pid) => {
+      const row = await run('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH']);
+      return { pid, command: /^\s*"([^"]+)"/.exec(row)?.[1] ?? '' };
+    }),
+  );
+}
+
 export function findListeners(port: number): Promise<Listener[]> {
-  if (process.platform === 'win32') return Promise.resolve([]);
+  if (process.platform === 'win32') return findWindowsListeners(port);
   return new Promise((resolve) => {
     execFile('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-Fpc'], (err, stdout) => {
       if (err && !stdout) return resolve([]);

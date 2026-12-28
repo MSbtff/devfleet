@@ -62,6 +62,11 @@ export interface StartOptions {
   build?: boolean;
 }
 
+export interface StopOptions {
+  force?: boolean;
+  interrupted?: boolean;
+}
+
 export interface SummaryRow {
   name: string;
   status: Status;
@@ -88,7 +93,7 @@ export interface Fleet {
   restart(names: readonly string[], options?: RestartOptions): Promise<ActionResult>;
   start(names: readonly string[], options?: StartOptions): Promise<ActionResult>;
   stopServices(names: readonly string[]): Promise<ActionResult>;
-  stop(options?: { force?: boolean }): Promise<void>;
+  stop(options?: StopOptions): Promise<void>;
 }
 
 export interface FleetContext {
@@ -99,6 +104,7 @@ export interface FleetContext {
   readonly abort: AbortController;
   readonly stopping: boolean;
   readonly forcing: boolean;
+  readonly interrupted: boolean;
   set(name: string, patch: Partial<ServiceState>): void;
   service(name: string): Service;
   serviceEnv(name: string): NodeJS.ProcessEnv;

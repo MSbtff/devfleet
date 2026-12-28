@@ -3,7 +3,7 @@ import path from 'node:path';
 import { parseEnv } from './config.ts';
 import { IS_WIN } from './process.ts';
 import { DEFAULT_PORTS, cleanPython, findApp, findSelfRun, importsFrom, type AppObject, type SelfRun } from './python-source.ts';
-import { expandShellVars, keepPort, readText, toPort, type Stack, type StackContext } from './stack.ts';
+import { expandShellVars, keepPort, readText, slashPath, toPort, type Stack, type StackContext } from './stack.ts';
 
 interface Server {
   command: string[];
@@ -212,7 +212,7 @@ function findRunner(serviceDir: string, files: readonly string[], root: string):
     if (tool) return { prefix: `${tool} run`, modules: true, found: true };
     for (const venv of ['.venv', 'venv']) {
       const python = path.join(dir, venv, IS_WIN ? 'Scripts/python.exe' : 'bin/python');
-      if (fs.existsSync(python)) return { prefix: shellPath(path.relative(serviceDir, python)), modules: false, found: true };
+      if (fs.existsSync(python)) return { prefix: shellPath(slashPath(serviceDir, python)), modules: false, found: true };
     }
     if (dir === root || dir === path.dirname(dir)) break;
   }
