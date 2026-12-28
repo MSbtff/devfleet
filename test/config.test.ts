@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import path from 'node:path';
 import { normalizeConfig, parseEnv } from '../src/config.ts';
 import { resolveTargets, waves } from '../src/graph.ts';
 
@@ -17,7 +18,7 @@ const raw = {
 test('설정을 정규화하고 헬스체크 기본값을 채운다', () => {
   const config = normalizeConfig(raw, '/repo');
   assert.deepEqual(config.errors, []);
-  assert.equal(config.services.account.dir, '/repo');
+  assert.equal(config.services.account.dir, path.resolve('/repo'));
   assert.deepEqual(config.services.account.health.type, 'http');
   assert.deepEqual(config.services.eureka.health, { type: 'tcp', port: 8761, timeout: 180, interval: 1 });
   assert.equal(config.services.tool.health.type, 'none');

@@ -9,11 +9,12 @@ import { findJar, openJ9Options } from '../src/java.ts';
 import { parseElapsed, stopDaemons, withDaemonRegistry } from '../src/gradle.ts';
 import { spawn } from 'node:child_process';
 import { isPortOpen } from '../src/ports.ts';
-import { FAKE, fake, freePort, setup, sleep, tempDir, write } from './helpers.ts';
+import { killGroup } from '../src/process.ts';
+import { FAKE, fake, freePort, isAlive, IS_WIN, setup, sleep, tempDir, write } from './helpers.ts';
 
 const FAKE_BUILD = fileURLToPath(new URL('./fixtures/fake-build.ts', import.meta.url));
 const node = JSON.stringify(process.execPath);
-const skip = process.platform === 'win32';
+const skip = IS_WIN;
 
 const build = (name: string, root: string, extra = '') =>
   `${node} ${JSON.stringify(FAKE_BUILD)} --name=${name} --out=build/libs/${name}-1.0.jar --log=${JSON.stringify(
@@ -23,6 +24,10 @@ const build = (name: string, root: string, extra = '') =>
 function fakeJavaHome(vm = 'OpenJDK 64-Bit Server VM'): string {
   const home = tempDir('devfleet-java-');
   fs.mkdirSync(path.join(home, 'bin'));
+  if (IS_WIN) {
+    fs.writeFileSync(path.join(home, 'bin', 'java.cmd'), `@echo off\r\necho java %*\r\n"${process.execPath}" "${FAKE}" %*\r\n`);
+    return home;
+  }
   const java = path.join(home, 'bin', 'java');
   const version = `if [ "$1" = "-version" ]; then echo 'openjdk version "21"' >&2; echo '${vm}' >&2; exit 0; fi\n`;
   fs.writeFileSync(java, `#!/bin/sh\n${version}echo "java $*"\nexec ${node} ${JSON.stringify(FAKE)} "$@"\n`);
@@ -47,9 +52,9 @@ test('build·jar 설정: 문자열과 { cmd, dir }, cmd와 jar 중 하나만, �
   );
   assert.deepEqual(config.errors, []);
   assert.equal(config.buildConcurrency, 2);
-  assert.deepEqual(config.services.a?.build, { cmd: './gradlew bootJar', dir: '/p/apps/a' });
+  assert.deepEqual(config.services.a?.build, { cmd: './gradlew bootJar', dir: path.resolve('/p/apps/a') });
   assert.equal(config.services.a?.javaOpts, '-Xmx256m');
-  assert.deepEqual(config.services.b?.build, { cmd: './gradlew :apps:b:bootJar', dir: '/p' });
+  assert.deepEqual(config.services.b?.build, { cmd: './gradlew :apps:b:bootJar', dir: path.resolve('/p') });
   assert.equal(config.services.c?.build, null);
   assert.equal(normalizeConfig({ services: { a: { cmd: 'x' } } }, '/p').buildConcurrency, 1);
 
@@ -92,7 +97,7 @@ test('findJar: 가장 최근 jar를 고르고 plain·sources·javadoc jar는 건
   assert.equal(findJar(dir, 'target/*.jar'), null);
 });
 
-test('빌드를 하나씩 먼저 돌리고, 결과 jar의 복사본을 java -jar로 실행한다', { skip }, async () => {
+test('빌드를 하나씩 먼저 돌리고, 결과 jar의 복사본을 java -jar로 실행한다', async () => {
   const [pa, pb] = await Promise.all([freePort(), freePort()]);
   const root = tempDir();
   const javaHome = fakeJavaHome();
@@ -116,9 +121,9 @@ test('빌드를 하나씩 먼저 돌리고, 결과 jar의 복사본을 java -jar
     const log = output();
     assert.match(log, /a +│ compiling a/);
     assert.match(log, /✔ a built in/);
-    assert.match(log, /a running a\/build\/libs\/a-1\.0\.jar as \.devfleet\/jars\/a\.jar/);
+    assert.match(log, /a running a[\\/]build[\\/]libs[\\/]a-1\.0\.jar as \.devfleet[\\/]jars[\\/]a\.jar/);
     const runJar = path.join(root, '.devfleet', 'jars', 'a.jar');
-    assert.match(log, new RegExp(`a +│ java --port=${pa} -jar ${runJar.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+    assert.match(log, new RegExp(`a +│ java --port=${pa} -jar "?${runJar.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
     assert.equal(fs.readFileSync(runJar, 'utf8'), 'a 1');
   } finally {
     await fleet.stop();
@@ -126,7 +131,7 @@ test('빌드를 하나씩 먼저 돌리고, 결과 jar의 복사본을 java -jar
   assert.equal(await isPortOpen(pa), false);
 });
 
-test('빌드가 실패하면 서비스는 failed, 의존 서비스는 건너뛰고 아무것도 띄우지 않는다', { skip }, async () => {
+test('빌드가 실패하면 서비스는 failed, 의존 서비스는 건너뛰고 아무것도 띄우지 않는다', async () => {
   const port = await freePort();
   const root = tempDir();
   fs.writeFileSync(path.join(root, 'broken'), '');
@@ -155,7 +160,7 @@ test('빌드가 실패하면 서비스는 failed, 의존 서비스는 건너뛰�
   }
 });
 
-test('restart는 멈추기 전에 다시 빌드하고, 빌드가 실패하면 실행 중인 프로세스를 그대로 둔다', { skip }, async () => {
+test('restart는 멈추기 전에 다시 빌드하고, 빌드가 실패하면 실행 중인 프로세스를 그대로 둔다', async () => {
   const port = await freePort();
   const root = tempDir();
   const broken = path.join(root, 'broken');
@@ -200,7 +205,7 @@ test('restart는 멈추기 전에 다시 빌드하고, 빌드가 실패하면 �
   }
 });
 
-test('build: false(--no-build)면 빌드 없이 이미 있는 jar를 실행하고, jar가 없으면 이유를 알려준다', { skip }, async () => {
+test('build: false(--no-build)면 빌드 없이 이미 있는 jar를 실행하고, jar가 없으면 이유를 알려준다', async () => {
   const [pa, pb] = await Promise.all([freePort(), freePort()]);
   const root = tempDir();
   fs.mkdirSync(path.join(root, 'a/build/libs'), { recursive: true });
@@ -231,14 +236,6 @@ test('build: false(--no-build)면 빌드 없이 이미 있는 jar를 실행하�
   }
 });
 
-const alive = (pid: number) => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-};
 const daemonPids = (root: string) => buildLog(root).flatMap((l) => (/^daemon (\d+)$/.exec(l) ? [Number(/\d+/.exec(l)![0])] : []));
 async function eventually(check: () => boolean, ms = 8000): Promise<boolean> {
   const deadline = Date.now() + ms;
@@ -258,7 +255,7 @@ test('gradle_daemon은 "stop" 또는 "keep"이고, 없으면 상황에 맞춘다
   ]);
 });
 
-test('빌드가 끝나면 빌드가 띄운 Gradle 데몬만 멈추고, restart로 다시 빌드한 뒤에도 멈춘다', { skip }, async () => {
+test('빌드가 끝나면 빌드가 띄운 Gradle 데몬만 멈추고, restart로 다시 빌드한 뒤에도 멈춘다', async () => {
   const [pa, pb] = await Promise.all([freePort(), freePort()]);
   const root = tempDir();
   const registry = path.join(root, '.devfleet', 'gradle-daemons', '9.9');
@@ -280,20 +277,20 @@ test('빌드가 끝나면 빌드가 띄운 Gradle 데몬만 멈추고, restart�
     const [first, reused] = daemonPids(root);
     assert.ok(first, '빌드가 GRADLE_OPTS로 받은 레지스트리에 데몬을 띄웠다');
     assert.equal(reused, first, '두 번째 빌드는 같은 데몬을 다시 쓴다');
-    assert.ok(await eventually(() => !alive(first)), '빌드가 끝나면 데몬을 멈춘다');
+    assert.ok(await eventually(() => !isAlive(first)), '빌드가 끝나면 데몬을 멈춘다');
     assert.ok(await eventually(() => /stopped the Gradle daemon the builds used \(PID \d+\)/.test(output())));
     assert.doesNotMatch(output(), new RegExp(`PID [\\d, ]*\\b${process.pid}\\b`));
 
     assert.deepEqual(await fleet.restart(['a']), { ok: true });
     const again = daemonPids(root)[2]!;
     assert.notEqual(again, first);
-    assert.ok(await eventually(() => !alive(again)), 'restart의 빌드가 띄운 데몬도 멈춘다');
+    assert.ok(await eventually(() => !isAlive(again)), 'restart의 빌드가 띄운 데몬도 멈춘다');
   } finally {
     await fleet.stop();
   }
 });
 
-test('--watch: 다시 빌드할 서비스를 감시하는 동안 Gradle 데몬을 유지하고, 끝날 때 멈춘다', { skip }, async () => {
+test('--watch: 다시 빌드할 서비스를 감시하는 동안 Gradle 데몬을 유지하고, 끝날 때 멈춘다', async () => {
   const port = await freePort();
   const root = tempDir();
   write(root, 'src/app.txt', '1');
@@ -312,15 +309,15 @@ test('--watch: 다시 빌드할 서비스를 감시하는 동안 Gradle 데몬�
     write(root, 'src/app.txt', 'changed');
     assert.ok(await eventually(() => (output().match(/✔ a ready in/g) ?? []).length === 2), output());
     assert.deepEqual(daemonPids(root), [first, first], '다시 빌드할 때 같은 데몬을 쓴다');
-    assert.equal(alive(first), true);
+    assert.equal(isAlive(first), true);
     assert.doesNotMatch(output(), /stopped the Gradle daemon/);
   } finally {
     await fleet.stop();
   }
-  assert.equal(alive(first), false, 'up이 끝나면 데몬을 남기지 않는다');
+  assert.equal(isAlive(first), false, 'up이 끝나면 데몬을 남기지 않는다');
 });
 
-test('--watch: gradle_daemon: stop이거나 다시 빌드할 서비스가 없으면 빌드 뒤에 데몬을 멈춘다', { skip }, async () => {
+test('--watch: gradle_daemon: stop이거나 다시 빌드할 서비스가 없으면 빌드 뒤에 데몬을 멈춘다', async () => {
   for (const [extra, watched] of [
     [{ gradle_daemon: 'stop' }, true],
     [{}, false],
@@ -343,14 +340,14 @@ test('--watch: gradle_daemon: stop이거나 다시 빌드할 서비스가 없으
       await fleet.ready;
       const [pid] = daemonPids(root);
       assert.ok(pid);
-      assert.ok(await eventually(() => !alive(pid)), output());
+      assert.ok(await eventually(() => !isAlive(pid)), output());
     } finally {
       await fleet.stop();
     }
   }
 });
 
-test('gradle_daemon: keep이면 빌드에 레지스트리를 주지 않아 평소 데몬을 그대로 쓴다', { skip }, async () => {
+test('gradle_daemon: keep이면 빌드에 레지스트리를 주지 않아 평소 데몬을 그대로 쓴다', async () => {
   const port = await freePort();
   const root = tempDir();
   const { config, out } = setup(
@@ -370,7 +367,7 @@ test('gradle_daemon: keep이면 빌드에 레지스트리를 주지 않아 평�
   }
 });
 
-test('빌드는 설정 파일 순서가 아니라 의존 순서로 슬롯을 잡는다', { skip }, async () => {
+test('빌드는 설정 파일 순서가 아니라 의존 순서로 슬롯을 잡는다', async () => {
   const [pa, pb] = await Promise.all([freePort(), freePort()]);
   const root = tempDir();
   const { config, out } = setup(
@@ -392,7 +389,7 @@ test('빌드는 설정 파일 순서가 아니라 의존 순서로 슬롯을 잡
   }
 });
 
-test('의존 서비스가 실패하면 아직 시작하지 않은 빌드는 취소한다', { skip }, async () => {
+test('의존 서비스가 실패하면 아직 시작하지 않은 빌드는 취소한다', async () => {
   const root = tempDir();
   fs.writeFileSync(path.join(root, 'broken'), '');
   const { config, out, output } = setup(
@@ -417,10 +414,10 @@ test('의존 서비스가 실패하면 아직 시작하지 않은 빌드는 취�
   }
 });
 
-test('이미 떠 있는 서비스(IDE 등)는 빌드하지 않고 그대로 쓴다', { skip }, async () => {
+test('이미 떠 있는 서비스(IDE 등)는 빌드하지 않고 그대로 쓴다', async () => {
   const port = await freePort();
   const root = tempDir();
-  const running = spawn(fake(`--port=${port}`), { shell: true, detached: true, stdio: 'ignore' });
+  const running = spawn(fake(`--port=${port}`), { shell: true, detached: !IS_WIN, stdio: 'ignore' });
   const { config, out, output } = setup(
     { env: { JAVA_HOME: fakeJavaHome() }, services: { a: { build: build('a', root), jar: 'build/libs/*.jar', port } } },
     root,
@@ -437,7 +434,7 @@ test('이미 떠 있는 서비스(IDE 등)는 빌드하지 않고 그대로 쓴�
       await fleet.stop();
     }
   } finally {
-    process.kill(-running.pid!, 'SIGKILL');
+    killGroup(running, 'SIGKILL');
   }
 });
 
@@ -455,7 +452,7 @@ test('parseElapsed: ps의 [[dd-]hh:]mm:ss', () => {
   assert.equal(parseElapsed('soon'), null);
 });
 
-test('stopDaemons: 로그보다 늦게 시작한 프로세스는 PID가 재사용된 것이므로 GradleDaemon이어도 멈추지 않는다', { skip }, async () => {
+test('stopDaemons: 로그보다 늦게 시작한 프로세스는 PID가 재사용된 것이므로 GradleDaemon이어도 멈추지 않는다', async () => {
   const dir = tempDir();
   fs.mkdirSync(path.join(dir, '9.9'));
   const spawnDaemon = () => {
@@ -474,8 +471,8 @@ test('stopDaemons: 로그보다 늦게 시작한 프로세스는 PID가 재사�
     fs.writeFileSync(path.join(dir, '9.9', 'daemon-999999.out.log'), 'gone');
 
     assert.deepEqual(await stopDaemons(dir), [ours.pid]);
-    assert.equal(alive(ours.pid!), false);
-    assert.equal(alive(other.pid!), true);
+    assert.equal(isAlive(ours.pid!), false);
+    assert.equal(isAlive(other.pid!), true);
     assert.deepEqual(fs.readdirSync(path.join(dir, '9.9')), [], '쓸모없는 로그는 지운다');
   } finally {
     ours.kill('SIGKILL');

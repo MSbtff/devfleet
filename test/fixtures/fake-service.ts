@@ -20,6 +20,10 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   });
 }
 
+function detach(flags: string[]): void {
+  spawn(process.execPath, [fileURLToPath(import.meta.url), ...flags], { detached: true, stdio: 'ignore' }).unref();
+}
+
 if (args['print-env']) {
   for (const key of args['print-env'].split(',')) console.log(`env ${key}=${process.env[key] ?? '<unset>'}`);
 }
@@ -30,13 +34,11 @@ if (args.crash) {
     console.error('boom: fatal startup error');
     process.exit(3);
   }, Number(args.crash));
+} else if (args.launch) {
+  detach([`--port=${port}`, `--delay=${delay}`]);
 } else if (args.orphan) {
-  const child = spawn(process.execPath, [fileURLToPath(import.meta.url), `--port=${port}`, `--delay=${delay}`], {
-    detached: true,
-    stdio: 'ignore',
-  });
-  child.unref();
-  console.log(`client: launched app pid ${child.pid}`);
+  detach([`--port=${port}`, `--delay=${delay}`, '--launch']);
+  console.log('client: launched the app through a daemon');
   setInterval(() => {}, 1000);
 } else {
   console.log(`starting on ${port} FAKE_VAR=${process.env.FAKE_VAR ?? ''}`);

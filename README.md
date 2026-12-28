@@ -130,6 +130,13 @@ devfleet down                          # stop everything, like Ctrl+C in the up 
 - The commands talk to `devfleet up` through a local socket keyed by the path of `devfleet.yaml`. Only one `devfleet up` per config file accepts these commands; a second one prints a note and runs without it.
 - The socket lives in a directory only you can use: `$XDG_RUNTIME_DIR/devfleet/` when that is set, otherwise `devfleet-<uid>/` in the temp folder, created with mode 700. devfleet refuses a directory that is a symlink, belongs to another user, or is open to group or others, and the socket itself is mode 600. On Windows it is a named pipe.
 
+## Windows
+
+The same `devfleet.yaml` works on Windows: devfleet runs the commands with `cmd.exe` and turns the path of the program into a Windows one, so `./gradlew bootRun` starts `gradlew.bat`. Shell syntax inside a command, such as `VAR=x npm start`, is not translated; use `env` for variables.
+
+- Ctrl+C reaches every service at the same moment, so they shut down together instead of in reverse order. A service still running after `stop_timeout` is ended with everything it started.
+- `devfleet stop`, `restart`, `down`, and `--watch` end a service at once, because Windows has no way to ask one background process to shut down. Shutdown hooks don't run then, so a Spring app stays listed in Eureka until its lease expires.
+
 ## Configuration (`devfleet.yaml`)
 
 ```yaml
@@ -427,7 +434,7 @@ To detect another language, write a `Stack` (see `src/node.ts`) and add it to `S
 - [x] `devfleet start <name>` to add services to a running `devfleet up`
 - [x] Restart a service when its files change (`--watch`)
 - [ ] Hybrid mode: run most services as Compose containers and only the ones you are editing locally
-- [ ] Verify Windows support
+- [x] Windows support
 
 ## License
 

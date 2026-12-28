@@ -2,10 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { isPortOpen, findListeners, describeListeners } from './ports.ts';
-import { checkOnce, waitHealthy, describeHealth } from './health.ts';
+import { checkOnce, describeHealth, sleep, waitHealthy } from './health.ts';
 import { displayPath } from './format.ts';
 import { findJar, isOpenJ9, javaCommand, javaPath, openJ9Options } from './java.ts';
-import { IS_WIN, groupAlive, isRunning, killGroup, killPid, waitGroupExit, waitPortClosed } from './process.ts';
+import { IS_WIN, groupAlive, isRunning, killGroup, killPid, shellCommand, waitGroupExit, waitPortClosed } from './process.ts';
 import type { ExitInfo, FleetContext } from './fleet-types.ts';
 
 export interface LauncherOptions {
@@ -19,6 +19,17 @@ export interface Launcher {
   awaitReady(name: string, signal?: AbortSignal): Promise<boolean>;
   stopOne(name: string, force: boolean): Promise<void>;
   waitExternal(name: string, timeoutMs?: number): Promise<boolean>;
+}
+
+async function replaceFile(from: string, to: string): Promise<void> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return fs.renameSync(from, to);
+    } catch (err) {
+      if (!IS_WIN || attempt === 20) throw err;
+      await sleep(100);
+    }
+  }
 }
 
 export function createLauncher(ctx: FleetContext, { externalTimeoutMs, onCrash, onExit }: LauncherOptions): Launcher {
@@ -88,7 +99,7 @@ export function createLauncher(ctx: FleetContext, { externalTimeoutMs, onCrash, 
         fs.mkdirSync(path.dirname(runJar), { recursive: true });
         fs.rmSync(`${runJar}.tmp`, { force: true });
         fs.copyFileSync(jar, `${runJar}.tmp`, fs.constants.COPYFILE_FICLONE);
-        fs.renameSync(`${runJar}.tmp`, runJar);
+        await replaceFile(`${runJar}.tmp`, runJar);
       } catch (err) {
         ctx.set(name, { status: 'failed' });
         ctx.logger.error(name, `could not copy ${displayPath(ctx.config.root, jar)}: ${(err as Error).message}`);
@@ -113,7 +124,7 @@ export function createLauncher(ctx: FleetContext, { externalTimeoutMs, onCrash, 
     }
     if (signal.aborted) return false;
     ctx.logger.info(name, `starting: ${cmd}  (${displayPath(ctx.config.root, svc.dir)})`);
-    const child = spawn(cmd, {
+    const child = spawn(shellCommand(cmd, svc.dir), {
       cwd: svc.dir,
       env,
       shell: true,
@@ -184,7 +195,7 @@ export function createLauncher(ctx: FleetContext, { externalTimeoutMs, onCrash, 
         killGroup(child, 'SIGKILL');
       } else {
         ctx.logger.info(name, 'stopping…');
-        killGroup(child, 'SIGINT');
+        if (!ctx.interrupted) killGroup(child, 'SIGINT');
         if (!(await waitGroupExit(child, svc.stopTimeout * 1000))) {
           killGroup(child, 'SIGTERM');
           if (!(await waitGroupExit(child, 5000))) killGroup(child, 'SIGKILL');
@@ -195,7 +206,7 @@ export function createLauncher(ctx: FleetContext, { externalTimeoutMs, onCrash, 
     if (svc.port && (await isPortOpen(svc.port))) {
       const listeners = await findListeners(svc.port);
       for (const l of listeners) {
-        ctx.logger.info(name, `ctx.stopping PID ${l.pid} (${l.command}) left on port ${svc.port} (e.g. a JVM forked by the Gradle daemon)`);
+        ctx.logger.info(name, `stopping PID ${l.pid} (${l.command}) left on port ${svc.port} (e.g. a JVM forked by the Gradle daemon)`);
         killPid(l.pid, force || ctx.forcing ? 'SIGKILL' : 'SIGTERM');
       }
       if (!(force || ctx.forcing) && listeners.length && !(await waitPortClosed(svc.port, 10_000))) {

@@ -18,6 +18,7 @@ import type {
   RestartOptions,
   ServiceState,
   StartOptions,
+  StopOptions,
   SummaryRow,
   UpOptions,
 } from './fleet-types.ts';
@@ -75,6 +76,7 @@ export function startFleet(config: Config, names: readonly string[] = [], opts: 
   let startupDone = false;
   const busy = new Set<string>();
   let forcing = false;
+  let interrupted = false;
   let resolveAllExited!: () => void;
   const allExited = new Promise<void>((resolve) => (resolveAllExited = resolve));
 
@@ -97,6 +99,9 @@ export function startFleet(config: Config, names: readonly string[] = [], opts: 
     },
     get forcing() {
       return forcing;
+    },
+    get interrupted() {
+      return interrupted;
     },
     set,
     service,
@@ -163,15 +168,16 @@ export function startFleet(config: Config, names: readonly string[] = [], opts: 
     builds.kill();
   }
 
-  function stop({ force = false }: { force?: boolean } = {}): Promise<void> {
+  function stop({ force = false, interrupted: alreadyInterrupted = false }: StopOptions = {}): Promise<void> {
     if (stopPromise) {
       if (force) forceKill();
       return stopPromise;
     }
     stopping = true;
     forcing = force;
+    interrupted = alreadyInterrupted;
     abort.abort();
-    if (infraChild) killGroup(infraChild, 'SIGINT');
+    if (infraChild && !interrupted) killGroup(infraChild, 'SIGINT');
     const buildsExited = builds.interrupt(force);
     stopPromise = (async () => {
       for (const wave of [...plan.waves].reverse()) {

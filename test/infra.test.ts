@@ -43,6 +43,8 @@ test('한 번 실행하고 정상 종료한 컨테이너는 준비 완료로 본
   assert.deepEqual(failed.failures, ['mariadb: unhealthy', 'database-init: exited (exit 1)']);
 });
 
+const skip = process.platform === 'win32';
+
 function fakeDocker(initExit: number): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'devfleet-docker-'));
   const ready = [
@@ -110,7 +112,7 @@ async function runWithFakeDocker(initExit: number) {
   }
 }
 
-test('초기화 컨테이너가 exit 0으로 끝나면 인프라 준비로 보고 앱을 띄운다', async () => {
+test('초기화 컨테이너가 exit 0으로 끝나면 인프라 준비로 보고 앱을 띄운다', { skip }, async () => {
   const { rows, text, calls } = await runWithFakeDocker(0);
   assert.equal(rows[0]?.status, 'ready');
   assert.match(text, /infra waiting for: mariadb \(running, starting\), database-init \(created\)/);
@@ -118,7 +120,7 @@ test('초기화 컨테이너가 exit 0으로 끝나면 인프라 준비로 보�
   assert.doesNotMatch(calls, /--wait/, 'compose --wait는 one-shot 컨테이너를 실패로 보므로 쓰지 않는다');
 });
 
-test('초기화 컨테이너가 실패하면 원인과 확인 명령을 보여주고 앱은 건너뛴다', async () => {
+test('초기화 컨테이너가 실패하면 원인과 확인 명령을 보여주고 앱은 건너뛴다', { skip }, async () => {
   const { rows, text } = await runWithFakeDocker(1);
   assert.equal(rows[0]?.status, 'skipped');
   assert.match(text, /not ready: database-init: exited \(exit 1\)/);

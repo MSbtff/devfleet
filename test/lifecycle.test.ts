@@ -4,9 +4,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { startFleet } from '../src/runner.ts';
 import { isPortOpen } from '../src/ports.ts';
-import { fake, freePort, setup, tempDir } from './helpers.ts';
+import { fake, freePort, isAlive, IS_WIN, setup, sleep, tempDir } from './helpers.ts';
 
-test('Ctrl+C(SIGINT)를 무시하면 stop_timeout 뒤 SIGTERM으로 종료한다', async () => {
+test('Ctrl+C(SIGINT)를 무시하면 stop_timeout 뒤 SIGTERM으로 종료한다', { skip: IS_WIN }, async () => {
   const port = await freePort();
   const { config, out, output } = setup({
     services: { stubborn: { cmd: fake(`--port=${port} --ignore=SIGINT`), port, stop_timeout: 1 } },
@@ -21,7 +21,7 @@ test('Ctrl+C(SIGINT)를 무시하면 stop_timeout 뒤 SIGTERM으로 종료한다
   assert.equal(await isPortOpen(port), false);
 });
 
-test('SIGINT와 SIGTERM을 모두 무시하면 SIGKILL로 끝낸다', async () => {
+test('SIGINT와 SIGTERM을 모두 무시하면 SIGKILL로 끝낸다', { skip: IS_WIN }, async () => {
   const port = await freePort();
   const { config, out, output } = setup({
     services: { zombie: { cmd: fake(`--port=${port} --ignore=SIGINT,SIGTERM`), port, stop_timeout: 1 } },
@@ -159,4 +159,30 @@ test('--only로 지정한 서비스 로그만 화면에 보이고 파일에는 �
   assert.doesNotMatch(output(), /^a +│ listening/m);
   assert.match(output(), /^b +│ listening/m);
   assert.match(fs.readFileSync(path.join(config.logDir, 'a.log'), 'utf8'), /listening/);
+});
+
+test('포트가 없는 서비스도 셸이 띄운 프로세스까지 끝낸다', async () => {
+  const root = tempDir();
+  fs.writeFileSync(path.join(root, 'worker.js'), "require('fs').writeFileSync(process.argv[2], String(process.pid)); setInterval(() => {}, 1000);");
+  const { config, out } = setup(
+    { services: { one: { cmd: 'node worker.js one.pid' }, two: { cmd: 'node worker.js two.pid' } } },
+    root,
+  );
+  const pidOf = async (name: string) => {
+    const file = path.join(root, `${name}.pid`);
+    for (let i = 0; i < 200 && !(fs.existsSync(file) && fs.readFileSync(file, 'utf8')); i += 1) await sleep(50);
+    return Number(fs.readFileSync(file, 'utf8'));
+  };
+  const fleet = startFleet(config, [], { out, color: false });
+  try {
+    await fleet.ready;
+    const [one, two] = [await pidOf('one'), await pidOf('two')];
+    assert.deepEqual([isAlive(one), isAlive(two)], [true, true]);
+    assert.deepEqual(await fleet.stopServices(['one']), { ok: true });
+    assert.deepEqual([isAlive(one), isAlive(two)], [false, true]);
+    await fleet.stop({ force: true });
+    assert.equal(isAlive(two), false);
+  } finally {
+    await fleet.stop();
+  }
 });

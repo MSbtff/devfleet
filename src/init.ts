@@ -8,7 +8,7 @@ import { RULES, type DetectorRule } from './detectors.ts';
 import { nodeStack } from './node.ts';
 import { pythonStack } from './python.ts';
 import { springStack } from './spring.ts';
-import { expandShellVars, toPort, type ComposeService, type Stack, type StackApp, type StackContext } from './stack.ts';
+import { expandShellVars, slashPath, toPort, type ComposeService, type Stack, type StackApp, type StackContext } from './stack.ts';
 import { isRecord } from './types.ts';
 
 const SKIP_DIRS = new Set(['node_modules', 'build', 'target', 'out', 'bin', 'dist', 'gradle', 'src', 'venv', '__pycache__']);
@@ -303,12 +303,12 @@ export function renderConfig(project: DetectedProject): string {
     const app = byName[name]!;
     if (app.roles.length) lines.push(`  # ${app.roles.join(', ')} server`);
     lines.push(`  ${scalar(name)}:`);
-    lines.push(`    dir: ${scalar(path.relative(project.root, app.runDir) || '.')}`);
+    lines.push(`    dir: ${scalar(slashPath(project.root, app.runDir) || '.')}`);
     if (app.build && app.jar) {
       if (app.build.dir === app.runDir) {
         lines.push(`    build: ${scalar(app.build.cmd)}`);
       } else {
-        lines.push('    build:', `      cmd: ${scalar(app.build.cmd)}`, `      dir: ${scalar(path.relative(project.root, app.build.dir) || '.')}`);
+        lines.push('    build:', `      cmd: ${scalar(app.build.cmd)}`, `      dir: ${scalar(slashPath(project.root, app.build.dir) || '.')}`);
       }
       lines.push(`    jar: ${scalar(app.jar)}`, '    # java_opts: -Xmx512m   # this service only, after the top-level java_opts');
     } else {

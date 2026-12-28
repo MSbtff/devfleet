@@ -1,4 +1,6 @@
-import type { ChildProcess } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFile, type ChildProcess } from 'node:child_process';
 import { isPortOpen } from './ports.ts';
 import { sleep } from './health.ts';
 
@@ -8,9 +10,33 @@ export function isRunning(child: ChildProcess): boolean {
   return child.exitCode === null && child.signalCode === null;
 }
 
+const COMMAND_PATH = /(^|&&?|\|\|?|\()(\s*)([^\s"'&|()<>^]*\/[^\s"'&|()<>^]*)/g;
+
+export function windowsCommand(cmd: string, cwd: string): string {
+  return cmd.replace(COMMAND_PATH, (whole, before: string, space: string, file: string) =>
+    /^\.{1,2}\//.test(file) || fs.existsSync(path.resolve(cwd, file)) ? `${before}${space}${file.replaceAll('/', '\\')}` : whole,
+  );
+}
+
+export function shellCommand(cmd: string, cwd: string): string {
+  return IS_WIN ? windowsCommand(cmd, cwd) : cmd;
+}
+
+const killing = new WeakSet<ChildProcess>();
+
+function killTree(child: ChildProcess): void {
+  if (child.pid === undefined || !isRunning(child) || killing.has(child)) return;
+  killing.add(child);
+  execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 10_000 }, () => {
+    killing.delete(child);
+    if (isRunning(child)) child.kill('SIGKILL');
+  });
+}
+
 export function killGroup(child: ChildProcess, signal: NodeJS.Signals): void {
+  if (IS_WIN) return killTree(child);
   try {
-    if (IS_WIN || child.pid === undefined) child.kill(signal);
+    if (child.pid === undefined) child.kill(signal);
     else process.kill(-child.pid, signal);
   } catch {
     try {
@@ -21,7 +47,8 @@ export function killGroup(child: ChildProcess, signal: NodeJS.Signals): void {
 }
 
 export function groupAlive(child: ChildProcess): boolean {
-  if (IS_WIN || child.pid === undefined) return isRunning(child);
+  if (IS_WIN) return isRunning(child) || killing.has(child);
+  if (child.pid === undefined) return isRunning(child);
   try {
     process.kill(-child.pid, 0);
     return true;

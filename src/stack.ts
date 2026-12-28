@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import type { AppFacts } from './detectors.ts';
 
 export interface ComposeService {
@@ -59,4 +60,8 @@ export function expandShellVars(text: string, env: Record<string, string | undef
 
 export function keepPort(port: number, envVars: Record<string, string>): Record<string, string> {
   return envVars.PORT == null || toPort(envVars.PORT) === port ? {} : { PORT: String(port) };
+}
+
+export function slashPath(from: string, to: string): string {
+  return path.relative(from, to).split(path.sep).join('/');
 }
