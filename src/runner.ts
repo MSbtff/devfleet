@@ -7,6 +7,7 @@ import { heapWarning } from './java.ts';
 import { groupAlive, isRunning, killGroup, waitForExit } from './process.ts';
 import { createBuilds } from './builds.ts';
 import { createLauncher } from './services.ts';
+import { createContainers, resolveLocal, stopContainers } from './containers.ts';
 import { createAutoRestarts } from './auto-restart.ts';
 import { createWatcher } from './watch.ts';
 import type { Config } from './types.ts';
@@ -51,9 +52,11 @@ export function startFleet(config: Config, names: readonly string[] = [], opts: 
     build: buildFirst = true,
     watch = false,
     watchIntervalMs = 500,
+    local = null,
   } = opts;
   const plan = planUp(config, names, { deps });
   const service = (name: string) => config.services[name]!;
+  const localNames = local && resolveLocal(config, plan.targets, local);
   const logger = new Logger({
     out,
     color,
@@ -63,8 +66,6 @@ export function startFleet(config: Config, names: readonly string[] = [], opts: 
     only,
   });
   const baseEnv = { ...process.env, ...readEnvFile(config.envFile), ...config.env };
-  const heap = heapWarning(plan.targets.map(service), baseEnv);
-  if (heap) logger.system(`${logger.paint(33, '!')} ${heap}`);
   const state = new Map<string, ServiceState>();
   const promises = new Map<string, Promise<boolean>>();
   const abort = new AbortController();
@@ -85,7 +86,7 @@ export function startFleet(config: Config, names: readonly string[] = [], opts: 
 
   function serviceEnv(name: string): NodeJS.ProcessEnv {
     const svc = service(name);
-    return { ...baseEnv, ...readEnvFile(svc.envFile), ...svc.env };
+    return { ...baseEnv, ...containers.localEnv, ...readEnvFile(svc.envFile), ...svc.env };
   }
 
   const ctx: FleetContext = {
@@ -107,7 +108,11 @@ export function startFleet(config: Config, names: readonly string[] = [], opts: 
     service,
     serviceEnv,
   };
-  const builds = createBuilds(ctx, { rebuildsExpected: () => watching().some((name) => service(name).build) });
+  const containers = createContainers(ctx, localNames, () => checkAllExited());
+  const heap = heapWarning(plan.targets.filter((n) => !containers.has(n)).map(service), baseEnv);
+  if (heap) logger.system(`${logger.paint(33, '!')} ${heap}`);
+  const buildable = (name: string) => service(name).build !== null && !containers.has(name);
+  const builds = createBuilds(ctx, { rebuildsExpected: () => watching().some(buildable) });
   const launcher = createLauncher(ctx, {
     externalTimeoutMs,
     onCrash: (name) => autoRestarts.schedule(name),
@@ -122,10 +127,15 @@ export function startFleet(config: Config, names: readonly string[] = [], opts: 
   });
   const watcher = createWatcher(ctx, {
     intervalMs: watchIntervalMs,
-    watched: () => plan.targets.filter((name) => service(name).watch),
+    watched: () => plan.targets.filter((name) => service(name).watch && !containers.has(name)),
     isReady: () => startupDone && !busy.size && !stopping,
     restart: restartChanged,
   });
+
+  const launch = (name: string, signal?: AbortSignal): Promise<boolean> =>
+    containers.has(name) ? containers.start(name, signal) : launcher.launch(name, signal);
+  const stopOne = (name: string, force: boolean): Promise<void> =>
+    containers.has(name) ? containers.stop(name, force) : launcher.stopOne(name, force);
 
   function ensure(name: string): Promise<boolean> {
     let promise = promises.get(name);
@@ -154,7 +164,7 @@ export function startFleet(config: Config, names: readonly string[] = [], opts: 
           set(name, { status: 'skipped' });
           return false;
         }
-        return launcher.launch(name);
+        return launch(name);
       })();
       promises.set(name, promise);
     }
@@ -179,12 +189,19 @@ export function startFleet(config: Config, names: readonly string[] = [], opts: 
     abort.abort();
     if (infraChild && !interrupted) killGroup(infraChild, 'SIGINT');
     const buildsExited = builds.interrupt(force);
+    const inContainers = containers.detach();
     stopPromise = (async () => {
       for (const wave of [...plan.waves].reverse()) {
-        await Promise.all(wave.map((name) => launcher.stopOne(name, force)));
+        await Promise.all(wave.filter((n) => !containers.has(n)).map((name) => launcher.stopOne(name, force)));
       }
       await buildsExited;
       const infraConfig = config.infra;
+      if (inContainers.length && (stopInfra || infraConfig?.stopOnExit)) {
+        logger.system('stopping the service containers');
+        await stopContainers(config.root).catch((err: Error) => logger.system(err.message));
+      } else if (inContainers.length) {
+        logger.system(`leaving containers running: ${inContainers.join(', ')} (stop them with: devfleet down)`);
+      }
       if (infraStarted && infraConfig && (stopInfra || infraConfig.stopOnExit)) {
         logger.info(INFRA, 'docker compose stop');
         const child = spawn('docker', composeArgs(infraConfig, 'stop'), {
@@ -209,6 +226,7 @@ export function startFleet(config: Config, names: readonly string[] = [], opts: 
     const states = [...state.values()];
     if (states.some((s) => s.child && isRunning(s.child))) return;
     if (states.some((s) => s.status === 'stopped')) return;
+    if (plan.targets.some((n) => containers.has(n) && state.get(n)?.status === 'ready')) return;
     if (watching().length) return;
     resolveAllExited();
   }
@@ -265,7 +283,7 @@ export function startFleet(config: Config, names: readonly string[] = [], opts: 
     const unique = [...new Set(names)];
     return withBusy(unique, async () => {
       for (const wave of wavesOf(unique).reverse()) {
-        await Promise.all(wave.map((name) => launcher.stopOne(name, false)));
+        await Promise.all(wave.map((name) => stopOne(name, false)));
       }
       return { ok: true };
     });
@@ -282,11 +300,11 @@ export function startFleet(config: Config, names: readonly string[] = [], opts: 
       logger.warn(name, `not started: dependencies are not ready (${notReady.join(', ')})`);
       return false;
     }
-    return launcher.launch(name, signal);
+    return launch(name, signal);
   }
 
   async function buildAll(names: readonly string[], { startup = false } = {}): Promise<string[]> {
-    const toBuild = wavesOf(names.filter((n) => service(n).build)).flat();
+    const toBuild = wavesOf(names.filter(buildable)).flat();
     const results = await Promise.all(toBuild.map((name) => builds.run(name, { startup })));
     return toBuild.filter((_, i) => !results[i]);
   }
@@ -328,7 +346,7 @@ export function startFleet(config: Config, names: readonly string[] = [], opts: 
       const unchecked = signal ? buildFailed.filter((n) => state.get(n)?.status === 'failed' && hasProcess(n)) : [];
       const groups = wavesOf(unique.filter((n) => !buildFailed.includes(n)));
       for (const wave of [...groups].reverse()) {
-        await Promise.all(wave.map((name) => launcher.stopOne(name, false)));
+        await Promise.all(wave.map((name) => stopOne(name, false)));
       }
       const [failed] = await Promise.all([
         startWaves(groups, signal),
@@ -343,7 +361,7 @@ export function startFleet(config: Config, names: readonly string[] = [], opts: 
 
   function watching(): string[] {
     if (!watch || infraFailed) return [];
-    return plan.targets.filter((name) => service(name).watch && state.get(name)?.status !== 'external');
+    return plan.targets.filter((name) => service(name).watch && !containers.has(name) && state.get(name)?.status !== 'external');
   }
 
   function startable(): string[] {
@@ -389,6 +407,7 @@ export function startFleet(config: Config, names: readonly string[] = [], opts: 
         for (const name of unique.filter(isUp)) logger.info(name, 'already running');
         const toStart = unique.filter((n) => !isUp(n));
         for (const name of toStart) set(name, { status: 'waiting' });
+        if (containers.needed && !(await containers.release(toStart))) return { ok: false, error: 'could not stop the containers of these services' };
         const outside = [...new Set(toStart.flatMap((n) => service(n).dependsOn))].filter(
           (dep) => !plan.targets.includes(dep) && !isUp(dep),
         );
@@ -413,6 +432,7 @@ export function startFleet(config: Config, names: readonly string[] = [], opts: 
         readySeconds: st?.readySeconds ?? null,
         logFile: logger.logFile(name),
         restarts: st?.restarts ?? 0,
+        ...(containers.has(name) && st?.status !== 'external' ? { container: service(name).container! } : {}),
       };
     });
   }
@@ -420,13 +440,16 @@ export function startFleet(config: Config, names: readonly string[] = [], opts: 
   if (watch) void watcher.run();
   const ready = (async () => {
     for (const name of plan.targets) set(name, { status: 'waiting' });
-    if (buildFirst) for (const name of plan.waves.flat()) if (service(name).build) builds.begin(name);
+    const prepared = !containers.needed || (await containers.prepare(plan.targets));
+    if (prepared && buildFirst && !stopping) for (const name of plan.waves.flat()) if (buildable(name)) builds.begin(name);
     const infraReady =
-      !infra ||
-      (await startInfra(ctx, {
-        onChild: (child) => (infraChild = child),
-        onStarted: () => (infraStarted = true),
-      }));
+      prepared &&
+      !stopping &&
+      (!infra ||
+        (await startInfra(ctx, {
+          onChild: (child) => (infraChild = child),
+          onStarted: () => (infraStarted = true),
+        })));
     if (infraReady) {
       await Promise.all(plan.targets.map(ensure));
     } else {

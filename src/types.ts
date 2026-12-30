@@ -29,7 +29,10 @@ export interface Service {
   restart: RestartPolicy;
   maxRestarts: number;
   watch: Watch | null;
+  container: string | null;
 }
+
+export const COMPOSE_FILES = ['compose.yaml', 'compose.yml', 'docker-compose.yml', 'docker-compose.yaml'] as const;
 
 export type GradleDaemonPolicy = 'auto' | 'stop' | 'keep';
 

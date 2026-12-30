@@ -21,6 +21,20 @@ export interface Launcher {
   waitExternal(name: string, timeoutMs?: number): Promise<boolean>;
 }
 
+export async function reuseRunning(ctx: FleetContext, name: string): Promise<boolean | null> {
+  const svc = ctx.service(name);
+  if (!svc.port || !(await isPortOpen(svc.port))) return null;
+  const who = describeListeners(await findListeners(svc.port));
+  if (await checkOnce(svc.health)) {
+    ctx.set(name, { status: 'external' });
+    ctx.logger.warn(name, `already running on port ${svc.port}; reusing it (${who})`);
+    return true;
+  }
+  ctx.set(name, { status: 'failed' });
+  ctx.logger.error(name, `port ${svc.port} is in use by another process (${who}). Stop it and try again.`);
+  return false;
+}
+
 async function replaceFile(from: string, to: string): Promise<void> {
   for (let attempt = 1; ; attempt += 1) {
     try {
@@ -59,17 +73,8 @@ export function createLauncher(ctx: FleetContext, { externalTimeoutMs, onCrash, 
   async function launch(name: string, signal: AbortSignal = ctx.abort.signal): Promise<boolean> {
     const svc = ctx.service(name);
 
-    if (svc.port && (await isPortOpen(svc.port))) {
-      const who = describeListeners(await findListeners(svc.port));
-      if (await checkOnce(svc.health)) {
-        ctx.set(name, { status: 'external' });
-        ctx.logger.warn(name, `already running on port ${svc.port}; reusing it (${who})`);
-        return true;
-      }
-      ctx.set(name, { status: 'failed' });
-      ctx.logger.error(name, `port ${svc.port} is in use by another process (${who}). Stop it and try again.`);
-      return false;
-    }
+    const reused = await reuseRunning(ctx, name);
+    if (reused !== null) return reused;
     if (!fs.existsSync(svc.dir)) {
       ctx.set(name, { status: 'failed' });
       ctx.logger.error(name, `directory not found: ${svc.dir}`);

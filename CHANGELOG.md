@@ -26,6 +26,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - When `java` is OpenJ9 (IBM Semeru), jar services get `-Xshareclasses` with one class cache in `.devfleet/j9cache` shared by all of them, plus `-Xtune:virtualized`, unless `java_opts` set their own. In a 9-service project this cut Java memory from 3.3 GB to 1.7 GB.
 - `devfleet up` warns when many jar services run without a heap limit for the machine's memory, since each JVM may otherwise grow to a quarter of it.
 - Windows support, tested in CI. Stopping a service ends the server and everything it started; before, only the shell around it ended and the server kept its port. devfleet finds the process that holds a port, and runs `./gradlew`-style commands from a `devfleet.yaml` shared with macOS and Linux users. `init` writes paths with `/`.
+- Hybrid mode: `devfleet up --local <names>` runs only those services or groups from source, and the others that have a `container` (their Compose service name, filled in by `init`) as Docker Compose containers. Containers share the dependency order, health checks, logs, `status`, `restart`, and `stop`. They stay up when `devfleet up` ends, and `devfleet down` or `up --down` stops them. In Eureka projects, services in containers and services from source can call each other.
 - `devfleet logs` works where there is no `tail` command, as on Windows.
 
 ### Fixed
