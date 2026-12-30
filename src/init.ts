@@ -9,10 +9,9 @@ import { nodeStack } from './node.ts';
 import { pythonStack } from './python.ts';
 import { springStack } from './spring.ts';
 import { expandShellVars, slashPath, toPort, type ComposeService, type Stack, type StackApp, type StackContext } from './stack.ts';
-import { isRecord } from './types.ts';
+import { COMPOSE_FILES, isRecord } from './types.ts';
 
 const SKIP_DIRS = new Set(['node_modules', 'build', 'target', 'out', 'bin', 'dist', 'gradle', 'src', 'venv', '__pycache__']);
-const COMPOSE_FILES = ['compose.yaml', 'compose.yml', 'docker-compose.yml', 'docker-compose.yaml'] as const;
 const MAX_DEPTH = 3;
 const NODE_INSPECTOR_PORT = 9229;
 const STACKS: readonly Stack[] = [springStack, nodeStack, pythonStack];
@@ -272,7 +271,7 @@ export function renderConfig(project: DetectedProject): string {
     lines.push('# Please check:', ...project.warnings.map((w) => `#   - ${w}`), '');
   }
   if (project.envFile) lines.push('# Environment file injected into every service', `env_file: ${scalar(project.envFile)}`, '');
-  if (project.composeFile && project.infra.length) {
+  if (project.composeFile && (project.infra.length || project.apps.some((a) => a.composeName))) {
     lines.push(
       '# Infrastructure started with Docker Compose before the apps (DB, cache, message broker, ...)',
       'infra:',
@@ -296,6 +295,9 @@ export function renderConfig(project: DetectedProject): string {
       '',
     );
   }
+  if (project.apps.some((a) => a.composeName)) {
+    lines.push('# container: the Compose service that runs the app instead of its source with `devfleet up --local <name>`');
+  }
   lines.push('services:');
   const byName = Object.fromEntries(project.apps.map((a) => [a.name, a]));
   const ordered = waves(byName, project.apps.map((a) => a.name)).flat();
@@ -318,6 +320,7 @@ export function renderConfig(project: DetectedProject): string {
     if (env.length) lines.push(`    env: { ${env.join(', ')} }`);
     if (app.port) lines.push(`    port: ${app.port}`);
     else lines.push('    # port: not found. Set the port this service listens on, or it counts as ready as soon as it starts');
+    if (app.composeName) lines.push(`    container: ${scalar(app.composeName)}`);
     if (app.dependsOn.length) lines.push(`    depends_on: [${app.dependsOn.map(scalar).join(', ')}]`);
     if (app.health) lines.push(`    health: ${scalar(app.health)}`);
     else if (app.port) lines.push('    # health: when omitted, the service is ready once the port accepts connections');

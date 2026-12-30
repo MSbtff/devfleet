@@ -11,7 +11,7 @@ const DEFAULT_STOP_TIMEOUT = 15;
 const SERVICE_NAME = /^[\p{L}\p{N}_][\p{L}\p{M}\p{N}._@+-]{0,127}$/u;
 const MAX_SECONDS = 2_147_483;
 const TOP_KEYS = ['env_file', 'env', 'restart', 'max_restarts', 'java_opts', 'services', 'groups', 'infra', 'log_dir', 'build_concurrency', 'gradle_daemon'];
-const SERVICE_KEYS = ['dir', 'cmd', 'build', 'jar', 'java_opts', 'env', 'env_file', 'depends_on', 'port', 'health', 'stop_timeout', 'restart', 'max_restarts', 'watch'];
+const SERVICE_KEYS = ['dir', 'cmd', 'build', 'jar', 'java_opts', 'env', 'env_file', 'depends_on', 'port', 'health', 'stop_timeout', 'restart', 'max_restarts', 'watch', 'container'];
 const HEALTH_KEYS = ['http', 'tcp', 'timeout', 'interval'];
 const INFRA_KEYS = ['compose_file', 'compose_files', 'services', 'stop_on_exit', 'timeout'];
 const BUILD_KEYS = ['cmd', 'dir'];
@@ -121,6 +121,7 @@ export function normalizeConfig(raw: unknown, root: string): Config {
         restart: normalizeRestart(s.restart, `${name}: restart`, defaults.restart, errors),
         maxRestarts: normalizeCount(s.max_restarts, `${name}: max_restarts`, defaults.maxRestarts, errors),
         watch: normalizeWatch(s.watch, dir, name, build != null, errors),
+        container: normalizeContainer(s.container, name, errors),
       };
     }
   }
@@ -159,6 +160,14 @@ export function normalizeConfig(raw: unknown, root: string): Config {
     };
   }
 
+  const owners = new Map<string, string>();
+  for (const { name, container } of Object.values(services)) {
+    if (!container) continue;
+    if (owners.has(container)) errors.push(`${name}: container ${container} is already used by ${owners.get(container)}.`);
+    if (infra?.services.includes(container)) errors.push(`${name}: container ${container} is also listed in infra.services; list it in one place.`);
+    owners.set(container, name);
+  }
+
   const envFile = text(data.env_file, 'env_file', 'a file path', errors);
   return {
     root,
@@ -172,6 +181,13 @@ export function normalizeConfig(raw: unknown, root: string): Config {
     gradleDaemon: normalizeGradleDaemon(data.gradle_daemon, errors),
     errors,
   };
+}
+
+function normalizeContainer(value: unknown, name: string, errors: string[]): string | null {
+  if (value == null) return null;
+  if (typeof value === 'string' && /^[a-zA-Z0-9._-]+$/.test(value)) return value;
+  errors.push(`${name}: container must be the name of a service in the Compose file.`);
+  return null;
 }
 
 function normalizeHealth(health: unknown, port: number | null, name: string, errors: string[]): Health {

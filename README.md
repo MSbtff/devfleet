@@ -54,6 +54,7 @@ devfleet              │ gateway-server     ✔ ready  7070  5.1s   15296
 - **Failure propagation**: when a service dies during startup, devfleet shows its last log lines and skips every service that depends on it.
 - **Automatic restarts**: with `restart: on-failure`, a service that crashes while you work (a dropped DB connection, an out-of-memory error) comes back on its own instead of staying down until you notice. devfleet waits a little longer after each crash in a row and gives up when restarting does not help.
 - **Watch mode**: `devfleet up --watch` rebuilds and restarts a service when its source files change, and keeps the old process running when the build fails.
+- **Hybrid mode**: `devfleet up --local account-service` runs only the services you are editing from source and the rest as Docker Compose containers, in one dependency order and one log ([details](#hybrid-mode)).
 - **Port conflict reporting**: tells you which PID holds a port. A healthy service that is already running (for example, one you are debugging in your IDE) is reused as-is.
 - **Clean shutdown**: one Ctrl+C stops everything in reverse order (Gateway → business services → Eureka). Processes outside the process group, such as JVMs forked by the Gradle daemon, are found by port and stopped too.
 - **Unified logs**: every line is prefixed with a colored service name, and each service also gets `.devfleet/logs/<service>.log`.
@@ -86,7 +87,7 @@ npm link            # makes the devfleet command available everywhere
 | `devfleet restart <name...>` | Restart services or groups inside the running `devfleet up`, from another terminal. Services with a `build` are rebuilt first (`--no-build` skips it) |
 | `devfleet stop <name...>` | Stop services or groups inside the running `devfleet up`; `devfleet restart` brings them back |
 | `devfleet logs <name> [-f]` | Show a service's log file |
-| `devfleet down` | Stop the running `devfleet up` (if any) and the infra containers (data volumes are kept) |
+| `devfleet down` | Stop the running `devfleet up` (if any), the infra containers, and the service containers left by `up --local` (data volumes are kept) |
 
 Options for `up`
 
@@ -94,7 +95,8 @@ Options for `up`
 |---|---|
 | `--no-deps` | Don't start dependencies; only check that they are already running |
 | `--no-infra` | Leave Docker Compose infrastructure alone |
-| `--down` | Stop the infra containers on exit as well |
+| `--local a,b` | Run only these services or groups from source, and the others that have a `container` as Docker Compose containers ([hybrid mode](#hybrid-mode)) |
+| `--down` | Stop the infra and service containers on exit as well |
 | `--no-build` | Skip the services' `build` commands and run what was built last time |
 | `-w`, `--watch` | Rebuild and restart a service when its source files change ([watch mode](#watch-mode)) |
 | `--only a,b` | Show only these services' logs on screen (all logs are still written to files) |
@@ -119,7 +121,7 @@ devfleet start menus-service           # add a service you did not start, with a
 devfleet restart account-service       # stop it, start it again, wait until it is healthy
 devfleet restart core                  # groups work too: dependents stop first, then start in dependency order
 devfleet stop menus-service            # stop one service; the rest keep running
-devfleet down                          # stop everything, like Ctrl+C in the up terminal, then stop the infra
+devfleet down                          # stop everything, like Ctrl+C in the up terminal, then stop the infra and service containers
 ```
 
 - `start` lets you begin with `devfleet up core` and add services as you need them, without restarting the ones already running. Services it adds stop with the rest on Ctrl+C or `devfleet down`, and `restart` and `stop` then work on them too.
@@ -170,6 +172,7 @@ services:
       timeout: 300             # seconds, default 180
     stop_timeout: 20           # seconds to wait after Ctrl+C, default 15
     restart: no                # overrides the top-level restart for this service
+    container: account-service # Compose service that runs this app in hybrid mode
 
 groups:
   core: [eureka-server, account-service]
@@ -287,6 +290,27 @@ services:
 - Services that depend on the restarted one keep running, as with `devfleet restart`. A service you stopped with `devfleet stop` stays stopped.
 - Hidden files, `*.log`, `node_modules`, and folders named `generated` are ignored, and so are `build`, `target`, `out`, `dist`, `bin`, and `logs` outside `src`. If your build writes anywhere else in a watched folder, narrow `watch` or the service keeps restarting.
 
+### Hybrid mode
+
+If your Compose file can also run the apps, start only the ones you are editing from source:
+
+```bash
+devfleet up --local account-service        # Account from source, everything else in containers
+devfleet up --local account-service,core   # several services or groups
+```
+
+Each service names its Compose service with `container`, which `init` fills in for apps that Compose builds. `--local` then runs the services you name from source and the others that have a `container` with `docker compose up`. A service without a `container` always runs from source, and without `--local` everything does.
+
+Containers take part in everything else: dependency order, health checks, logs, `status`, `restart`, and `stop`. A few things differ:
+
+- They stay up when `devfleet up` ends, like the infra, so the next start is quick. `devfleet down` stops them, and so do `--down` and `infra.stop_on_exit`. If you later run one of them from source, devfleet stops its container first.
+- Compose builds an image only when it is missing. After changing a service that runs in a container, run `docker compose build <name>`. `build` and `--watch` apply only to the services running from source.
+- To move a service between source and container, end `devfleet up` and start it again with another `--local`.
+
+So that both sides find each other, devfleet writes `.devfleet/compose.containers.json` and passes it to Compose after your own files, which it does not change. Containers reach a service running from source under its Compose name, as long as the name appears in their environment, command, or `depends_on`. In projects that use Eureka, devfleet sets `EUREKA_INSTANCE_HOSTNAME` to a `*.localhost` name that works both on your machine and inside the containers. Consul and Nacos addresses are not adjusted. A `port` that Compose does not publish is published on `127.0.0.1`; keep the port the same inside and outside the container, because Eureka hands out the inside one.
+
+Hybrid mode has been tried with Docker Desktop on macOS. On Linux, containers can only reach a service running from source when it listens on more than `127.0.0.1`.
+
 ### Jar mode
 
 `bootRun` keeps a Gradle daemon busy for as long as the app runs, so nine services mean nine daemons on top of nine apps (see the notes below).
@@ -375,6 +399,7 @@ npm run build       # produce dist/
 | `src/watch.ts` | Source change detection for `up --watch` |
 | `src/control.ts` | Control socket between `devfleet up` and `start`/`restart`/`stop`/`status`/`down` |
 | `src/infra.ts` | Docker Compose infra startup and readiness |
+| `src/containers.ts` | Services that run as Compose containers with `up --local` |
 | `src/init.ts` | Project analysis: folder walk, Compose matching, and the generated `devfleet.yaml` |
 | `src/stack.ts` | What a language's detector takes and returns |
 | `src/spring.ts` | Spring Boot apps (Gradle, Maven) |
@@ -400,7 +425,7 @@ The diagrams follow the [C4 model](https://c4model.com/), zooming in one level a
 
 ![C4 level 3: components of devfleet up](docs/architecture/c4-3-component.svg)
 
-`Fleet` (`src/runner.ts`) plans the run and handles shutdown and the `start`, `restart`, and `stop` requests. It hands the rest to smaller modules: `builds.ts` runs build commands and stops the Gradle daemons they used, `services.ts` starts, checks, and stops one service process, `auto-restart.ts` schedules automatic restarts, `watch.ts` looks for changed files, and `infra.ts` brings up the Compose containers.
+`Fleet` (`src/runner.ts`) plans the run and handles shutdown and the `start`, `restart`, and `stop` requests. It hands the rest to smaller modules: `builds.ts` runs build commands and stops the Gradle daemons they used, `services.ts` starts, checks, and stops one service process, `auto-restart.ts` schedules automatic restarts, `watch.ts` looks for changed files, `infra.ts` brings up the infra containers, and `containers.ts` runs services as Compose containers for `up --local`.
 
 **`devfleet restart` sequence.** Services with a `build` are built first, and one whose build fails keeps its running process. The rest stop in reverse wave order (dependents first) and start again in wave order, each one only once its dependencies are ready. The client receives progress lines while this runs, then a single result line.
 
@@ -433,7 +458,7 @@ To detect another language, write a `Stack` (see `src/node.ts`) and add it to `S
 - [x] `devfleet restart <name>` to restart one running service from another terminal
 - [x] `devfleet start <name>` to add services to a running `devfleet up`
 - [x] Restart a service when its files change (`--watch`)
-- [ ] Hybrid mode: run most services as Compose containers and only the ones you are editing locally
+- [x] Hybrid mode: run most services as Compose containers and only the ones you are editing locally
 - [x] Windows support
 
 ## License

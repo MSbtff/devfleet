@@ -24,6 +24,25 @@ export async function isPortOpen(port: number, timeoutMs = 500): Promise<boolean
   return tryConnect(port, '::1', timeoutMs);
 }
 
+export function isPortServing(port: number, settleMs = 250): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = net.connect({ port, host: '127.0.0.1' });
+    const finish = (serving: boolean) => {
+      clearTimeout(timer);
+      socket.destroy();
+      resolve(serving);
+    };
+    let timer = setTimeout(() => finish(false), 1000);
+    socket.once('connect', () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => finish(true), settleMs);
+    });
+    socket.once('data', () => finish(true));
+    socket.once('error', () => finish(false));
+    socket.once('end', () => finish(false));
+  });
+}
+
 const run = (cmd: string, args: readonly string[]): Promise<string> =>
   new Promise((resolve) => {
     execFile(cmd, args, { windowsHide: true, timeout: 10_000, maxBuffer: 16 * 1024 * 1024 }, (_err, stdout) => resolve(stdout));

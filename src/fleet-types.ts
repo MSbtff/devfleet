@@ -51,6 +51,7 @@ export interface UpOptions {
   build?: boolean;
   watch?: boolean;
   watchIntervalMs?: number;
+  local?: readonly string[] | null;
 }
 
 export interface RestartOptions {
@@ -75,6 +76,7 @@ export interface SummaryRow {
   readySeconds: string | null;
   logFile: string | null;
   restarts?: number;
+  container?: string;
 }
 
 export interface ActionResult {

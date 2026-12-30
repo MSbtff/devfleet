@@ -3,7 +3,7 @@ export interface Args {
   [flag: string]: string | boolean | string[] | undefined;
 }
 
-const VALUE_FLAGS = new Set(['config', 'only', 'n']);
+const VALUE_FLAGS = new Set(['config', 'only', 'local', 'n']);
 const ALIASES: Record<string, string> = { c: 'config', q: 'quiet', f: 'follow', h: 'help', v: 'version', w: 'watch' };
 
 export function parseArgs(argv: readonly string[]): Args {

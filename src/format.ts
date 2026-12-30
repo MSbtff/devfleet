@@ -36,7 +36,7 @@ export function formatSummary(rows: readonly SummaryRow[]): string {
     STATUS_LABEL[r.status],
     r.port == null ? '' : String(r.port),
     r.readySeconds == null ? '' : `${r.readySeconds}s`,
-    r.pid == null ? '' : String(r.pid),
+    r.container ? 'container' : r.pid == null ? '' : String(r.pid),
   ]);
   return formatTable([header, ...body]);
 }

@@ -10,6 +10,7 @@ import { describeCommand } from './java.ts';
 import { controlPath, serveControl, sendControl, UnsafeControlDirError } from './control.ts';
 import { resolveTargets } from './graph.ts';
 import { composeArgs } from './infra.ts';
+import { resolveLocal, runsInContainer, stopContainers } from './containers.ts';
 import { detectProject, renderConfig } from './init.ts';
 import { isPortOpen, findListeners, describeListeners } from './ports.ts';
 import { checkOnce, describeHealth } from './health.ts';
@@ -33,13 +34,16 @@ Usage
                                  (--no-build: restart without rebuilding)
   devfleet stop <name...>        stop services in the running \`devfleet up\`
   devfleet logs <name> [-f]      show a service's log file
-  devfleet down                  stop the running \`devfleet up\` and the infra containers
+  devfleet down                  stop the running \`devfleet up\`, the infra containers, and the
+                                 service containers left by \`up --local\`
 
 Options for up
   --no-deps        don't start dependencies; only check that they are running
   --no-infra       leave Docker Compose infrastructure alone
-  --down           also stop the infra containers on exit
+  --down           also stop the infra and service containers on exit
   --no-build       skip the services' build commands and run what was built last time
+  --local a,b      run only these services (or groups) from source, and the others that have a
+                   container setting as Docker Compose containers
   -w, --watch      rebuild and restart a service when its source files change
   --only a,b       show only these services' logs on screen (files get everything)
   -q, --quiet      show only status messages on screen
@@ -93,7 +97,8 @@ function cmdInit(opts: Args): void {
   console.log('Review it, then run `devfleet up`. Logs are written to .devfleet/logs, so add it to .gitignore.');
 }
 
-function printPlan(config: Config, plan: Plan, opts: Args): void {
+function printPlan(config: Config, plan: Plan, opts: Args, localNames: readonly string[] | null): void {
+  const local = localNames && resolveLocal(config, plan.targets, localNames);
   const rel = (p: string) => displayPath(config.root, p);
   if (opts.infra !== false && config.infra?.services.length) {
     const args = composeArgs(config.infra, 'up', ['-d']).map((a) => (path.isAbsolute(a) ? rel(a) : a));
@@ -106,6 +111,11 @@ function printPlan(config: Config, plan: Plan, opts: Args): void {
       const svc = config.services[name]!;
       const deps = svc.dependsOn.length ? ` ← ${svc.dependsOn.join(', ')}` : '';
       console.log(`  ${name}${deps}`);
+      if (runsInContainer(svc, local)) {
+        console.log(`    container: ${svc.container}`);
+        console.log(`    ready when: ${describeHealth(svc.health)}`);
+        continue;
+      }
       if (svc.build && opts.build !== false) console.log(`    build: ${svc.build.cmd}  @ ${rel(svc.build.dir)}`);
       console.log(`    ${describeCommand(svc)}  @ ${rel(svc.dir)}`);
       console.log(`    ready when: ${describeHealth(svc.health)}`);
@@ -119,19 +129,20 @@ function printPlan(config: Config, plan: Plan, opts: Args): void {
 
 async function cmdUp(opts: Args): Promise<void> {
   const config = requireConfig(opts);
-  const only = str(opts.only);
+  const list = (value: unknown) => str(value)?.split(',').map((s) => s.trim()).filter(Boolean) ?? null;
   const runOpts = {
     deps: opts.deps !== false,
     infra: opts.infra !== false,
     stopInfra: Boolean(opts.down),
     quiet: Boolean(opts.quiet),
-    only: only ? only.split(',').map((s) => s.trim()).filter(Boolean) : null,
+    only: list(opts.only),
+    local: list(opts.local),
     build: opts.build !== false,
     watch: Boolean(opts.watch),
   };
   if (opts['dry-run']) {
     try {
-      printPlan(config, planUp(config, opts._, runOpts), opts);
+      printPlan(config, planUp(config, opts._, runOpts), opts, runOpts.local);
     } catch (err) {
       fail((err as Error).message);
     }
@@ -200,7 +211,7 @@ async function cmdUp(opts: Args): Promise<void> {
   if (signals || remoteShutdown) return;
   logger.system('');
   for (const line of formatSummary(rows).split('\n')) logger.system(line);
-  const running = rows.filter((r) => r.pid || r.status === 'restarting');
+  const running = rows.filter((r) => r.pid || r.status === 'restarting' || (r.container && r.status === 'ready'));
   const failed = rows.filter((r) => r.status === 'failed' || r.status === 'skipped' || r.status === 'crashed');
   logger.system('');
   const watching = fleet.watching();
@@ -208,7 +219,7 @@ async function cmdUp(opts: Args): Promise<void> {
     logger.system(failed.length ? 'No services are running; exiting.' : 'No new services were started.');
     return shutdown(failed.length ? 1 : 0);
   }
-  logger.system(`Logs: ${path.relative(process.cwd(), config.logDir) || '.'}/<service>.log · Ctrl+C stops everything`);
+  logger.system(`Logs: ${path.relative(process.cwd(), config.logDir) || '.'}/<service>.log · Ctrl+C stops everything${running.some((r) => r.container) ? ' but the containers' : ''}`);
   if (watching.length) logger.system(`Watching for changes: ${watching.join(', ')}`);
   else if (opts.watch) logger.system('--watch: nothing to watch. Services with a build are watched by default; add watch: true to others.');
 
@@ -230,8 +241,10 @@ async function cmdStatus(opts: Args): Promise<void> {
       if (!svc.port) {
         const checked = svc.health.type !== 'none';
         const healthy = checked && (await checkOnce(svc.health));
-        const pid = managed.get(svc.name)?.pid;
-        if (pid) return [svc.name, '', healthy || !checked ? '● running' : '◐ running, health failing', `PID ${pid}`];
+        const row = managed.get(svc.name);
+        if (row?.pid || (row?.container && row.status === 'ready')) {
+          return [svc.name, '', healthy || !checked ? '● running' : '◐ running, health failing', row.container ? `container ${row.container}` : `PID ${row.pid}`];
+        }
         if (healthy) return [svc.name, '', '● healthy', ''];
         return [svc.name, '', managed.has(svc.name) ? '○ stopped' : '? no port', ''];
       }
@@ -248,8 +261,9 @@ async function cmdStatus(opts: Args): Promise<void> {
   }
   const withFleet = rows.map(([name = '', port = '', status = '', who = '']) => {
     const row = managed.get(name);
+    const owner = row?.container ? `container ${row.container}` : who;
     const restarts = row?.restarts ? ` · restarted ${row.restarts}×` : '';
-    return [name, port, status, row ? `${statusLabel(row.status)}${restarts}` : '', who];
+    return [name, port, status, row ? `${statusLabel(row.status)}${restarts}` : '', owner];
   });
   console.log(`devfleet up is running (PID ${live.pid})`);
   console.log(formatTable([['SERVICE', 'PORT', 'STATUS', 'FLEET', 'PROCESS'], ...withFleet]));
@@ -298,8 +312,9 @@ async function cmdDown(opts: Args): Promise<void> {
   const config = requireConfig(opts);
   const stopped = await sendControl(controlPath(config), { cmd: 'shutdown' }, (line) => console.log(line));
   if (stopped) console.log(`Stopped the running devfleet up (PID ${stopped.pid}).`);
+  const released = await stopContainers(config.root, undefined, (names) => console.log(`Stopping the service containers: ${names.join(', ')}`));
   if (!config.infra?.services.length) {
-    if (stopped) return;
+    if (stopped || released.length) return;
     fail('No infra is configured.');
   }
   spawn('docker', composeArgs(config.infra, 'stop'), { cwd: config.root, stdio: 'inherit' })
@@ -309,7 +324,7 @@ async function cmdDown(opts: Args): Promise<void> {
 
 const COMMANDS = new Map<string, { run: (opts: Args) => void | Promise<void>; flags: readonly string[] }>([
   ['init', { run: cmdInit, flags: ['jar', 'print', 'force'] }],
-  ['up', { run: cmdUp, flags: ['deps', 'infra', 'down', 'build', 'only', 'quiet', 'dry-run', 'watch'] }],
+  ['up', { run: cmdUp, flags: ['deps', 'infra', 'down', 'build', 'only', 'quiet', 'dry-run', 'watch', 'local'] }],
   ['status', { run: cmdStatus, flags: [] }],
   ['ps', { run: cmdStatus, flags: [] }],
   ['start', { run: (opts) => cmdControl(opts, 'start'), flags: ['deps', 'build'] }],
